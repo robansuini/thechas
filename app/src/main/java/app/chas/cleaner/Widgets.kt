@@ -8,12 +8,16 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.FrameLayout
 import java.util.Random
 
@@ -46,11 +50,12 @@ fun brandGradient(radius: Float) = GradientDrawable(
 
 /**
  * "Hold to confirm" button: it fills while you keep your finger down and only fires
- * when full. Prevents accidental snaps without confirmation dialogs.
+ * when full. Prevents accidental snaps without confirmation dialogs. Sliding the finger off
+ * cancels it. With TalkBack, "double tap and hold" (the long-click action) is the hold.
  */
 class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : View(ctx) {
     var label = ""
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; contentDescription = v; invalidate() }
     var armed = true
         set(v) { field = v; invalidate() }
     var onComplete: (() -> Unit)? = null
@@ -71,6 +76,7 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
     private var progress = 0f
     private var downAt = 0L
     private var holding = false
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
 
     init {
         isClickable = true
@@ -116,6 +122,19 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
         }
     }
 
+    /** Stops a hold in progress without firing anything. */
+    private fun stopHold() {
+        holding = false
+        progress = 0f
+        removeCallbacks(tick)
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopHold()
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -126,17 +145,35 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 postOnAnimation(tick)
             }
+            MotionEvent.ACTION_MOVE -> {
+                val out = e.x < -slop || e.y < -slop || e.x > width + slop || e.y > height + slop
+                if (holding && out) stopHold()
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val wasHolding = holding
-                holding = false
-                if (wasHolding && e.actionMasked == MotionEvent.ACTION_UP && progress < 0.35f) onShortTap?.invoke()
+                val p = progress
+                stopHold()
+                if (wasHolding && e.actionMasked == MotionEvent.ACTION_UP && p < 0.35f) onShortTap?.invoke()
                 if (!armed && e.actionMasked == MotionEvent.ACTION_UP) onShortTap?.invoke()
-                progress = 0f
-                invalidate()
                 if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
             }
         }
         return true
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (armed) info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, label))
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        when (action) {
+            AccessibilityNodeInfo.ACTION_LONG_CLICK -> { if (armed) onComplete?.invoke(); return armed }
+            AccessibilityNodeInfo.ACTION_CLICK -> { onShortTap?.invoke(); return true }
+        }
+        return super.performAccessibilityAction(action, arguments)
     }
 
     override fun performClick(): Boolean {

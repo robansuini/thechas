@@ -32,11 +32,19 @@ class Thumbs(private val px: Int) {
 
     fun clear() = cache.evictAll()
 
+    /** Stops the workers and drops pending results (the activity is going away). */
+    fun shutdown() {
+        pool.shutdownNow()
+        main.removeCallbacksAndMessages(null)
+        cache.evictAll()
+    }
+
     fun load(iv: ImageView, i: Int, path: String, kind: Int) {
         iv.tag = i
         val hit = cache.get(i)
         if (hit != null) { iv.setImageBitmap(hit); return }
         iv.setImageDrawable(null)
+        if (pool.isShutdown) return
         pool.execute {
             if (iv.tag != i) return@execute
             val bmp = try {

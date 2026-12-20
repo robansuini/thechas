@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
@@ -39,6 +40,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.lang.ref.WeakReference
 import java.text.NumberFormat
 import java.util.BitSet
 
@@ -57,12 +59,20 @@ class MainActivity : Activity() {
         val AGE_DAYS = intArrayOf(0, 30, 90, 180, 365)
         val AGE_LABELS = intArrayOf(R.string.age_all, R.string.age_1m, R.string.age_3m, R.string.age_6m, R.string.age_1y)
         const val SOURCE_URL = "https://github.com/robansuini/thechas"
+        /** Main-thread handler no activity owns: job results survive the activity being recreated. */
+        val UI = Handler(Looper.getMainLooper())
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val nf: NumberFormat = NumberFormat.getIntegerInstance()
     private lateinit var thumbs: Thumbs
+    /** Whole window: holds the screen and, during a snap, the dust layer above it. */
+    private lateinit var root: FrameLayout
+    /** The current screen, kept clear of the system bars. */
     private lateinit var frame: FrameLayout
+    private var backCb: Any? = null
+    private var previewDialog: AlertDialog? = null
+    private var homeScroll: ScrollView? = null
 
     private var screen = HOME
     private var ageIdx = 0
@@ -88,20 +98,47 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Store.ui = WeakReference(this)
         thumbs = Thumbs(dp(110))
+        root = FrameLayout(this)
         frame = FrameLayout(this)
-        setContentView(frame)
+        root.addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
+        setContentView(root)
+        // Edge-to-edge on every version (Android 15+ forces it), with light bar icons on the dark background.
+        @Suppress("DEPRECATION")   // only needed before Android 15, which is always edge-to-edge
+        if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
+        window.insetsController?.setSystemBarsAppearance(0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         // Sweep old dust automatically, in the background
         val vols = volumes()
         Thread {
             try { Dust.migrate(vols) } catch (e: Exception) { }
             val (n, b) = try { Dust.sweepOld(vols) } catch (e: Exception) { 0 to 0L }
-            main.post {
+            onMain {
                 if (n > 0) toast(getString(R.string.dust_auto_swept, Fmt.size(b)))
                 Store.batches = null
                 if (screen == HOME) showHome()
             }
         }.start()
+        // A job that finished while no activity was alive
+        Store.pendingDone?.let { Store.pendingDone = null; it(this) }
+    }
+
+    override fun onDestroy() {
+        if (Store.ui?.get() === this) Store.ui = null
+        main.removeCallbacksAndMessages(null)
+        thumbs.shutdown()
+        previewDialog?.dismiss()
+        previewDialog = null
+        val cb = backCb
+        if (cb != null && Build.VERSION.SDK_INT >= 33) BackApi33.unregister(this, cb)
+        backCb = null
+        super.onDestroy()
+    }
+
+    /** Runs [r] on the main thread, unless this activity is gone by then. */
+    private fun onMain(r: () -> Unit) {
+        main.post { if (!isDestroyed) r() }
     }
 
     override fun onResume() {
@@ -131,7 +168,10 @@ class MainActivity : Activity() {
      */
     private fun syncBack() {
         if (Build.VERSION.SDK_INT >= 33) {
-            BackApi33.set(this, dust != null || screen == LIST || screen == DUST) { handleBack() }
+            val want = dust != null || screen == LIST || screen == DUST
+            val cb = backCb
+            if (want && cb == null) backCb = BackApi33.register(this) { handleBack() }
+            else if (!want && cb != null) { BackApi33.unregister(this, cb); backCb = null }
         }
     }
 
@@ -141,7 +181,7 @@ class MainActivity : Activity() {
     private fun dpf(v: Float) = v * resources.displayMetrics.density
     private fun str(id: Int, vararg a: Any): String = getString(id, *a)
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-    private fun cs(n: Int, b: Long) = "${nf.format(n)} · ${Fmt.size(b)}"
+    private fun cs(n: Int, b: Long) = str(R.string.items, nf.format(n), Fmt.size(b))
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
     private fun lpm(w: Int, h: Int, t: Int = 0, b: Int = 0, weight: Float = 0f) =
         LinearLayout.LayoutParams(w, h, weight).apply { topMargin = t; bottomMargin = b }
@@ -194,21 +234,25 @@ class MainActivity : Activity() {
         onShortTap = { toast(str(R.string.hold_hint)) }
     }
 
-    /** Switches screens, keeping the dust layer if a snap is running. */
+    /**
+     * Switches screens. The dust layer (in [root], over the whole window) stays if a snap is
+     * running, and so does an undo notice that is still showing.
+     */
     private fun setScreen(content: View) {
         val old = frame
+        val keepSnack = snack?.takeIf { it.parent != null }
         frame = FrameLayout(this)
         frame.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
-        dust?.let { (it.parent as? ViewGroup)?.removeView(it); frame.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
-        snack = null
         old.removeAllViews()
+        root.removeView(old)
         // Edge-to-edge: the background reaches behind the system bars, the content stays clear of them.
         frame.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsets.CONSUMED
         }
-        setContentView(frame)
+        root.addView(frame, 0, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (keepSnack != null) frame.addView(keepSnack, snackParams()) else snack = null
         frame.requestApplyInsets()
         syncBack()
     }
@@ -248,14 +292,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun <T> runJob(job: Job, fx: Int, work: () -> T?, done: (T?) -> Unit) {
+    /**
+     * Runs [work] in the background. [done] runs on the main thread with whichever activity is
+     * alive when the job ends (it may have been recreated meanwhile), or with the next one.
+     */
+    private fun <T> runJob(job: Job, fx: Int, work: () -> T?, done: MainActivity.(T?) -> Unit) {
         if (Store.job != null) { toast(str(R.string.busy)); return }
         Store.job = job
         if (fx != FX_NONE) {
             val dv = DustView(this, fx == FX_REVERSE)
             dv.message = job.status(resources)
             dust = dv
-            frame.addView(dv, FrameLayout.LayoutParams(MATCH, MATCH))
+            root.addView(dv, FrameLayout.LayoutParams(MATCH, MATCH))
             syncBack()
         }
         val t0 = SystemClock.uptimeMillis()
@@ -263,23 +311,27 @@ class MainActivity : Activity() {
             val r = try { work() } catch (e: Throwable) { null }
             // let the animation breathe for at least a moment
             val wait = 900 - (SystemClock.uptimeMillis() - t0)
-            main.postDelayed({
+            UI.postDelayed({
                 Store.job = null
-                progressTv?.text = ""
-                val dv = dust
-                if (dv != null) {
-                    dv.message = ""
-                    dv.onFinished = {
-                        (dv.parent as? ViewGroup)?.removeView(dv)
-                        if (dust === dv) dust = null
-                        syncBack()
-                    }
-                    dv.finish()
-                }
-                done(r)
+                val complete: MainActivity.() -> Unit = { endJob(); done(this, r) }
+                val a = Store.ui?.get()?.takeUnless { it.isDestroyed }
+                if (a != null) complete(a) else Store.pendingDone = complete
             }, if (fx != FX_NONE) wait.coerceAtLeast(0) else 0)
         }.start()
         main.post(ticker)
+    }
+
+    /** Clears the progress line and lets the dust layer fade out. */
+    private fun endJob() {
+        progressTv?.text = ""
+        val dv = dust ?: return
+        dv.message = ""
+        dv.onFinished = {
+            (dv.parent as? ViewGroup)?.removeView(dv)
+            if (dust === dv) dust = null
+            syncBack()
+        }
+        dv.finish()
     }
 
     private fun loadBatches() {
@@ -288,7 +340,7 @@ class MainActivity : Activity() {
         val vols = volumes()
         Thread {
             val b = try { Dust.batches(vols) } catch (e: Exception) { emptyList() }
-            main.post {
+            onMain {
                 Store.batches = b
                 loadingBatches = false
                 if (screen == HOME || screen == DUST) refresh()
@@ -333,24 +385,28 @@ class MainActivity : Activity() {
 
     // ================================================================ snap and reverse snap
 
-    private fun snap(ids: IntArray, label: String) {
+    /** [mayMove]: see [Snapper]; for duplicates, it keeps one copy of each group on disk. */
+    private fun snap(ids: IntArray, label: String, mayMove: ((Int) -> Boolean)? = null) {
         val idx = Store.index ?: return
         if (ids.isEmpty()) return
-        val job = Snapper(idx, ids, volumes(), label)
+        val job = Snapper(idx, ids, volumes(), label, mayMove)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
-            Store.sessionSnaps[job.batchId] = job.moved.toIntArray()
+            for (i in job.moved) idx.gone.set(i)
+            if (job.ok > 0) Store.sessionSnaps[job.batchId] = job.moved.toIntArray()
             Store.batches = null
             scanMedia(job.removedPaths)
             if (screen == LIST) {
-                listIds = listIds.filter { idx.alive(it) }.toIntArray()
-                for (i in ids) if (!idx.alive(i)) selected.clear(i)
+                listIds = if (dupMode) dupListIds() else listIds.filter { idx.alive(it) }.toIntArray()
+                val visible = BitSet(idx.count)
+                for (i in listIds) visible.set(i)
+                selected.and(visible)
             }
             refresh()
             var msg = str(R.string.snap_done, nf.format(job.ok), Fmt.size(job.bytes))
             if (job.failed > 0) msg += "\n" + str(R.string.not_moved, nf.format(job.failed))
-            showSnack(msg) {
+            if (job.ok > 0) showSnack(msg) {
                 reverse(SnapBatch(job.batchId, label, job.ok, job.bytes))
-            }
+            } else toast(msg)
             loadBatches()
         }
     }
@@ -399,29 +455,37 @@ class MainActivity : Activity() {
         val idx = Store.index ?: return
         val job = SysTrashEmptier(idx)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
+            for (i in job.removed) idx.gone.set(i)
             scanMedia(job.removedPaths)
             toast(str(R.string.systrash_done, Fmt.size(job.bytes)))
             refresh()
         }
     }
 
-    /** Bottom notice with undo, which hides itself. */
+    /** Above the snap button on lists, and above the reverse snap bar on home. */
+    private fun snackParams() = FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
+        val bottom = when {
+            screen == LIST -> 84
+            screen == HOME && !Store.batches.isNullOrEmpty() -> 100
+            else -> 16
+        }
+        setMargins(dp(12), 0, dp(12), dp(bottom))
+    }
+
+    /** Bottom notice with undo, which hides itself. It survives screen refreshes while showing. */
     private fun showSnack(msg: String, onUndo: () -> Unit) {
-        snack?.let { frame.removeView(it) }
+        snack?.let { (it.parent as? ViewGroup)?.removeView(it) }
         val bar = hbox().apply {
             background = rounded(Pal.CARD2, dpf(18f), Pal.STROKE, dp(1))
             setPadding(dp(16), dp(12), dp(10), dp(12))
-            elevation = dpf(8f)
+            elevation = dpf(12f)
         }
         bar.addView(tv(msg, 14f), lp(0, WRAP, 1f))
         bar.addView(pill(str(R.string.undo), Pal.VIOLET) {
             (bar.parent as? ViewGroup)?.removeView(bar)
             onUndo()
         })
-        val p = FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
-            setMargins(dp(12), 0, dp(12), dp(if (screen == LIST) 84 else 16))
-        }
-        frame.addView(bar, p)
+        frame.addView(bar, snackParams())
         snack = bar
         bar.alpha = 0f
         bar.translationY = dpf(30f)
@@ -456,6 +520,7 @@ class MainActivity : Activity() {
     // ================================================================ home
 
     private fun showHome() {
+        val keepY = homeScroll?.scrollY ?: 0
         screen = HOME
         adapter = null
         val idx = Store.index
@@ -533,6 +598,14 @@ class MainActivity : Activity() {
         }, lp(MATCH, WRAP))
 
         val scroll = ScrollView(this).apply { addView(col); isVerticalScrollBarEnabled = false }
+        homeScroll = scroll
+        // Refreshes keep the scroll position (it can only be set once the content is laid out).
+        if (keepY > 0) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                v.scrollTo(0, keepY)
+            }
+        })
         setScreen(scroll)
         reverseBar()
         if (Store.batches == null) loadBatches()
@@ -540,16 +613,20 @@ class MainActivity : Activity() {
 
     private fun storageCard(idx: FileIndex?): View {
         val c = card()
-        val sf = try { StatFs(Environment.getExternalStorageDirectory().path) } catch (e: Exception) { null }
-        val total = sf?.totalBytes ?: 0L
-        val used = total - (sf?.availableBytes ?: 0L)
+        // Every mounted volume, like the scan and the dust: the numbers then describe the same storage.
+        var total = 0L
+        var avail = 0L
+        for (v in volumes()) {
+            try { val sf = StatFs(v); total += sf.totalBytes; avail += sf.availableBytes } catch (e: Exception) { }
+        }
+        val used = (total - avail).coerceAtLeast(0L)
         var freeable = 0L
         if (idx != null) {
-            val d = Store.dups
-            if (d != null) for (i in d.order) if (!d.keep.get(i) && idx.alive(i)) freeable += idx.sizes[i]
+            for (i in dupCopies()) freeable += idx.sizes[i]
             freeable += SysTrashEmptier.stats(idx).second
         }
         freeable += Store.batches?.sumOf { it.bytes } ?: 0L
+        freeable = freeable.coerceAtMost(used)
         val top = hbox()
         top.addView(tv(str(R.string.storage_used, Fmt.size(used), Fmt.size(total)), 14f, bold = true), lp(0, WRAP, 1f))
         if (freeable > 0) top.addView(tv(str(R.string.storage_freeable, Fmt.size(freeable)), 13f, Pal.DUST, true))
@@ -606,7 +683,7 @@ class MainActivity : Activity() {
         quickHead(c, "👯", str(R.string.card_dups), str(R.string.card_dups_sub, nf.format(ids.size), Fmt.size(b))) { openDups() }
         c.addView(hold(str(R.string.card_dups_hold, nf.format(ids.size), Fmt.size(b)), Pal.EMBER) {
             val fresh = dupCopies()
-            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(fresh, str(R.string.card_dups))
+            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(fresh, str(R.string.card_dups), d.survivorCheck(idx, fresh))
         }, lpm(MATCH, WRAP, t = dp(12)))
         c.addView(tv(str(R.string.card_dups_rule), 12f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(8)))
         return c
@@ -616,7 +693,8 @@ class MainActivity : Activity() {
         val c = card()
         val m = Store.memes
         if (m == null) {
-            quickHead(c, "😂", str(R.string.card_memes), if (job != null) str(R.string.analyzing) else "–", null)
+            val analyzing = job is Scanner || job is DupFinder || job is MemeFinder
+            quickHead(c, "😂", str(R.string.card_memes), if (analyzing) str(R.string.analyzing) else "–", null)
             return c
         }
         val ids = Categories.ids(idx, m, cutoff)
@@ -752,34 +830,50 @@ class MainActivity : Activity() {
 
     // ================================================================ lists
 
-    /** Copies safe to snap: all but the original, and only if the original is still on disk. */
+    /**
+     * Copies to snap: all but the original of each group whose original is still in the index.
+     * Memory only (this runs on every home redraw): that the original is really still on disk
+     * is checked off the main thread, right before each copy moves (DupResult.survivorCheck).
+     */
     private fun dupCopies(): IntArray {
         val d = Store.dups ?: return IntArray(0)
         val idx = Store.index ?: return IntArray(0)
         val out = ArrayList<Int>()
-        var keeper = -1
-        var group = -1
-        var keeperOk = false
-        for (i in d.order) {
-            if (d.groupOf[i] != group) {
-                group = d.groupOf[i]
-                keeper = i
-                keeperOk = idx.alive(i) && File(idx.path(i)).exists()
+        for (g in 0 until d.groups) {
+            if (!idx.alive(d.keeper(g))) continue
+            for (k in d.starts[g] + 1 until d.starts[g + 1]) {
+                val i = d.order[k]
+                if (idx.alive(i)) out.add(i)
             }
-            if (i != keeper && keeperOk && idx.alive(i)) out.add(i)
+        }
+        return out.toIntArray()
+    }
+
+    /** Members of the groups that still have at least two copies (a lone original isn't a duplicate). */
+    private fun dupListIds(): IntArray {
+        val d = Store.dups ?: return IntArray(0)
+        val idx = Store.index ?: return IntArray(0)
+        val out = ArrayList<Int>()
+        for (g in 0 until d.groups) {
+            var alive = 0
+            for (k in d.starts[g] until d.starts[g + 1]) if (idx.alive(d.order[k])) alive++
+            if (alive < 2) continue
+            for (k in d.starts[g] until d.starts[g + 1]) {
+                val i = d.order[k]
+                if (idx.alive(i)) out.add(i)
+            }
         }
         return out.toIntArray()
     }
 
     private fun openDups() {
-        val d = Store.dups ?: return
-        val idx = Store.index ?: return
+        if (Store.dups == null || Store.index == null) return
         listTitle = str(R.string.card_dups)
         dupMode = true
         memesMode = false
         gridMode = false
         sortByDate = false
-        listIds = d.order.filter { idx.alive(it) }.toIntArray()
+        listIds = dupListIds()
         selected.clear()
         for (i in dupCopies()) selected.set(i)
         showList()
@@ -859,7 +953,8 @@ class MainActivity : Activity() {
         content.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
         val btn = hold("", Pal.EMBER) {
             val ids = selectedIds()
-            if (ids.isNotEmpty()) snap(ids, listTitle)
+            val d = Store.dups
+            if (ids.isNotEmpty()) snap(ids, listTitle, if (dupMode && d != null) d.survivorCheck(idx, ids) else null)
         }
         snapBtn = btn
         content.addView(btn, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
@@ -940,26 +1035,40 @@ class MainActivity : Activity() {
             .setPositiveButton(str(R.string.close), null)
         if (kind == F.K_AUDIO) builder.setNeutralButton(str(R.string.play), null)
         val dialog = builder.create()
-        dialog.setOnDismissListener { player?.release(); player = null }
+        dialog.setOnDismissListener {
+            player?.release(); player = null
+            if (previewDialog === dialog) previewDialog = null
+        }
+        previewDialog?.dismiss()
+        previewDialog = dialog
         dialog.show()
 
         if (kind == F.K_AUDIO) {
             val b = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            // Only touch the player that is current: a released one may still deliver a late callback.
+            fun stopped(mp: MediaPlayer, failed: Boolean) {
+                if (player !== mp) return
+                player = null
+                mp.release()
+                b.text = str(R.string.play)
+                if (failed) toast(str(R.string.cant_play))
+            }
             b.setOnClickListener {
                 val p = player
                 if (p != null) {
-                    p.release(); player = null; b.text = str(R.string.play)
-                } else {
-                    try {
-                        player = MediaPlayer().apply {
-                            setDataSource(path)
-                            prepare()
-                            start()
-                            setOnCompletionListener { b.text = str(R.string.play); it.release(); player = null }
-                        }
-                        b.text = str(R.string.stop)
-                    } catch (e: Exception) { toast(str(R.string.cant_play)) }
+                    player = null; p.release(); b.text = str(R.string.play)
+                    return@setOnClickListener
                 }
+                val mp = MediaPlayer()
+                player = mp
+                b.text = str(R.string.stop)
+                mp.setOnPreparedListener { if (player === mp && dialog.isShowing) mp.start() }
+                mp.setOnCompletionListener { stopped(mp, false) }
+                mp.setOnErrorListener { _, _, _ -> stopped(mp, true); true }
+                try {
+                    mp.setDataSource(path)
+                    mp.prepareAsync()   // never blocks the main thread on slow storage
+                } catch (e: Exception) { stopped(mp, true) }
             }
         }
 
@@ -970,7 +1079,7 @@ class MainActivity : Activity() {
                     if (kind == F.K_VIDEO) ThumbnailUtils.createVideoThumbnail(File(path), Size(max, max), null)
                     else ThumbnailUtils.createImageThumbnail(File(path), Size(max, max), null)
                 } catch (e: Throwable) { null }
-                main.post { if (bmp != null) iv.setImageBitmap(bmp) }
+                if (bmp != null) onMain { iv.setImageBitmap(bmp) }
             }.start()
         }
     }

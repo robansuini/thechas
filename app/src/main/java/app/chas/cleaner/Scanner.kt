@@ -68,7 +68,9 @@ object Classifier {
         }
         if (n == "screenshots" || n == "screen recordings") f = f or F.SCREENSHOT
         if (n == "download" || n == "downloads") f = f or F.DOWNLOAD
-        if (n == "telegram") f = f or F.TELEGRAM
+        // Legacy /Telegram, or Telegram's own media folder under /Android/media (never other apps' data)
+        if (n == "telegram" && (f and F.APPDIR == 0 || path.lowercase().contains("/android/media/org.telegram.messenger")))
+            f = f or F.TELEGRAM
         if (n == "camera" && path.lowercase().endsWith("/dcim/camera")) f = f or F.CAMERA
         return f
     }

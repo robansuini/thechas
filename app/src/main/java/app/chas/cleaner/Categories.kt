@@ -1,5 +1,6 @@
 package app.chas.cleaner
 
+import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.text.DecimalFormat
 import java.util.BitSet
@@ -10,11 +11,14 @@ object Fmt {
     private val date = DateFormat.getDateInstance(DateFormat.SHORT)
 
     fun size(b: Long): String = when {
-        b >= 1L shl 30 -> dec.format(b / 1073741824.0) + " GB"
-        b >= 1L shl 20 -> dec.format(b / 1048576.0) + " MB"
-        b >= 1L shl 10 -> dec.format(b / 1024.0) + " KB"
+        b >= 1L shl 30 -> num(b / 1073741824.0) + " GB"
+        b >= 1L shl 20 -> num(b / 1048576.0) + " MB"
+        b >= 1L shl 10 -> num(b / 1024.0) + " KB"
         else -> "$b B"
     }
+
+    /** DecimalFormat isn't thread-safe, and job status lines are built off the main thread too. */
+    private fun num(v: Double): String = synchronized(dec) { dec.format(v) }
 
     fun date(ms: Long): String = synchronized(date) { date.format(Date(ms)) }
 
@@ -34,7 +38,13 @@ object Categories {
     private fun has(f: Int, bit: Int) = f and bit != 0
     /** Excludes .nomedia and similar files, and system trash files. */
     private fun plain(f: Int) = !has(f, F.DOTFILE)
-    private fun safeGeneral(f: Int) = plain(f) && (!has(f, F.APPDIR) || has(f, F.WA))
+    /**
+     * Shared storage only: never other apps' data under /Android, and never WhatsApp's databases
+     * or backups. The exceptions are WhatsApp's media folders and Telegram's media folder
+     * (Classifier only marks Telegram inside /Android for org.telegram.messenger's own media).
+     */
+    private fun safeGeneral(f: Int) = plain(f) &&
+        ((!has(f, F.APPDIR) && !has(f, F.WA)) || has(f, F.WA_MEDIA) || has(f, F.TELEGRAM))
 
     val all = listOf(
         Category("wa_img_in", G_WA, "🖼️", R.string.cat_wa_img_in) { f, _ -> plain(f) && has(f, F.WA_IMAGES) && !has(f, F.WA_SENT) },
@@ -54,7 +64,7 @@ object Categories {
         Category("apk", G_GEN, "📦", R.string.cat_apk) { f, _ -> safeGeneral(f) && F.kind(f) == F.K_APK },
         Category("big", G_GEN, "🐘", R.string.cat_big) { f, s -> safeGeneral(f) && s > 100L * 1048576 },
         Category("telegram", G_GEN, "✈️", R.string.cat_telegram) { f, _ -> safeGeneral(f) && has(f, F.TELEGRAM) },
-        Category("thumbs", G_GEN, "🧩", R.string.cat_thumbs) { f, _ -> has(f, F.THUMB_CACHE) },
+        Category("thumbs", G_GEN, "🧩", R.string.cat_thumbs) { f, _ -> safeGeneral(f) && has(f, F.THUMB_CACHE) },
     )
 
     fun cutoff(days: Int): Long =
@@ -111,6 +121,10 @@ object Store {
     var memes: BitSet? = null
     var job: Job? = null
     var restoredNeedsRescan = false
+    /** The activity on screen: finished jobs report to it, not to the one that started them. */
+    var ui: WeakReference<MainActivity>? = null
+    /** A job that finished while no activity was alive; the next one runs it. */
+    var pendingDone: (MainActivity.() -> Unit)? = null
 
     fun reset(idx: FileIndex, millis: Long) {
         index = idx

@@ -123,12 +123,6 @@ class FileIndex {
     fun dir(i: Int): String = dirs[dirOf[i]]
     fun path(i: Int) = dir(i) + "/" + name(i)
     fun alive(i: Int) = !gone.get(i)
-
-    fun totalBytes(): Long {
-        var t = 0L
-        for (i in 0 until count) t += sizes[i]
-        return t
-    }
 }
 
 /** Sorts indices by a numeric key without allocating objects (packs key and index into a Long). */
