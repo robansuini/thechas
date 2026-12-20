@@ -33,7 +33,6 @@
     <string name="sec_quick">Quick snaps</string>
     <string name="sec_whatsapp">WhatsApp</string>
     <string name="sec_more">Other files</string>
-    <string name="sec_dust">Dust</string>
 
     <string name="card_dups">Duplicates</string>
     <string name="card_dups_sub">%1$s extra copies · %2$s</string>

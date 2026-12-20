@@ -511,8 +511,7 @@ class MainActivity : Activity() {
             }
         }
 
-        section(col, str(R.string.sec_dust))
-        col.addView(dustCard())
+        col.addView(dustCard(), lpm(MATCH, WRAP, t = dp(24)))
 
         // WhatsApp by chat
         val wa = card()
