@@ -48,15 +48,19 @@ jobs:
           CHAS_KEYSTORE_PASSWORD: ${{ secrets.CHAS_KEYSTORE_PASSWORD }}
           CHAS_KEY_ALIAS: ${{ secrets.CHAS_KEY_ALIAS }}
           CHAS_KEY_PASSWORD: ${{ secrets.CHAS_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk TheChas.apk
+      - name: Rename outputs
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk TheChas.apk
+          cp app/build/outputs/bundle/release/app-release.aab TheChas.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: TheChas-${{ github.run_number }}
-          path: TheChas.apk
+          path: |
+            TheChas.apk
+            TheChas.aab
 
       # Only builds signed with the official key, from main, are published.
       - name: Publish release
@@ -65,4 +69,6 @@ jobs:
         with:
           tag_name: v2.0.${{ github.run_number }}
           name: The Chas! 2.0.${{ github.run_number }}
-          files: TheChas.apk
+          files: |
+            TheChas.apk
+            TheChas.aab
