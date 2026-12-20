@@ -1,0 +1,68 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      # The official key only exists in the original repository's secrets.
+      - name: Load signing key
+        id: key
+        env:
+          # The key can be stored whole or split in up to 4 parts (easier to paste from a phone).
+          KEYSTORE_B64: ${{ secrets.CHAS_KEYSTORE_B64 }}${{ secrets.CHAS_KEYSTORE_B64_2 }}${{ secrets.CHAS_KEYSTORE_B64_3 }}${{ secrets.CHAS_KEYSTORE_B64_4 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            # Values pasted from a phone often pick up spaces or line breaks: drop them.
+            CLEAN=$(printf '%s' "$KEYSTORE_B64" | tr -d ' \t\r\n')
+            echo "Key secret length: ${#CLEAN} characters"
+            printf '%s' "$CLEAN" | base64 -d > "$RUNNER_TEMP/chas.keystore"
+            echo "Key file checksum: $(sha256sum "$RUNNER_TEMP/chas.keystore" | cut -c1-16)"
+            echo "CHAS_KEYSTORE_PATH=$RUNNER_TEMP/chas.keystore" >> "$GITHUB_ENV"
+            echo "official=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "official=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        env:
+          CHAS_KEYSTORE_PASSWORD: ${{ secrets.CHAS_KEYSTORE_PASSWORD }}
+          CHAS_KEY_ALIAS: ${{ secrets.CHAS_KEY_ALIAS }}
+          CHAS_KEY_PASSWORD: ${{ secrets.CHAS_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk TheChas.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TheChas-${{ github.run_number }}
+          path: TheChas.apk
+
+      # Only builds signed with the official key, from main, are published.
+      - name: Publish release
+        if: steps.key.outputs.official == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.${{ github.run_number }}
+          name: The Chas! 2.0.${{ github.run_number }}
+          files: TheChas.apk

@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">The Chas!</string>
+
+    <string name="perm_title">One permission to see your files</string>
+    <string name="perm_body">Android needs \"All files access\" so The Chas! can find duplicates, memes and WhatsApp media.\n\nEverything happens on your phone. The app has no Internet permission, so nothing ever leaves the device.</string>
+    <string name="perm_button">Grant access</string>
+
+    <string name="scan">Scan my phone</string>
+    <string name="rescan">Scan again</string>
+    <string name="cancel">Cancel</string>
+    <string name="storage_used">%1$s of %2$s used</string>
+    <string name="storage_freeable">%1$s easy to free</string>
+    <string name="scanned_summary">%1$s files · %2$s · scanned in %3$s s</string>
+
+    <string name="status_scanning">Scanning… %1$s files · %2$s</string>
+    <string name="status_dups">Looking for duplicates · %1$s %2$s/%3$s</string>
+    <string name="phase_prepare">preparing</string>
+    <string name="phase_compare">comparing</string>
+    <string name="phase_verify">verifying</string>
+    <string name="status_memes">Looking at images %1$s/%2$s</string>
+    <string name="status_snap">Snap… %1$s/%2$s</string>
+    <string name="status_reverse">Reverse snap… %1$s files back</string>
+    <string name="status_sweep">Sweeping dust… %1$s files · %2$s</string>
+    <string name="status_systrash">Emptying system trash… %1$s files · %2$s</string>
+
+    <string name="age_all">All</string>
+    <string name="age_1m">&gt; 1 month</string>
+    <string name="age_3m">&gt; 3 months</string>
+    <string name="age_6m">&gt; 6 months</string>
+    <string name="age_1y">&gt; 1 year</string>
+
+    <string name="sec_quick">Quick snaps</string>
+    <string name="sec_whatsapp">WhatsApp</string>
+    <string name="sec_more">Other files</string>
+    <string name="sec_dust">Dust</string>
+
+    <string name="card_dups">Duplicates</string>
+    <string name="card_dups_sub">%1$s extra copies · %2$s</string>
+    <string name="card_dups_none">No duplicates found</string>
+    <string name="card_dups_hold">Hold to snap %1$s copies · %2$s</string>
+    <string name="card_dups_rule">One original per group stays: the camera copy first, then the one not from WhatsApp or Downloads, then the oldest.</string>
+    <string name="card_memes">Probable memes</string>
+    <string name="card_systrash">System trash</string>
+    <string name="card_systrash_sub">Left behind by Files by Google and gallery apps</string>
+    <string name="card_systrash_hold">Hold to empty · %1$s</string>
+    <string name="analyzing">analyzing…</string>
+    <string name="review">Review</string>
+    <string name="nothing_here">Nothing to clean here</string>
+    <string name="items">%1$s · %2$s</string>
+
+    <string name="cat_wa_img_in">Images received</string>
+    <string name="cat_wa_img_out">Images sent</string>
+    <string name="cat_wa_vid_in">Videos received</string>
+    <string name="cat_wa_vid_out">Videos sent</string>
+    <string name="cat_wa_gifs">GIFs</string>
+    <string name="cat_wa_stickers">Stickers</string>
+    <string name="cat_wa_voice">Voice notes</string>
+    <string name="cat_wa_audio">Audio</string>
+    <string name="cat_wa_docs">Documents</string>
+    <string name="cat_wa_vnotes">Video notes</string>
+    <string name="cat_wa_status">Viewed statuses</string>
+    <string name="cat_screens">Screenshots</string>
+    <string name="cat_downloads">Downloads</string>
+    <string name="cat_apk">APK installers</string>
+    <string name="cat_big">Big files</string>
+    <string name="cat_telegram">Telegram</string>
+    <string name="cat_thumbs">Thumbnail caches</string>
+
+    <string name="dust_summary">%1$s files · %2$s in dust</string>
+    <string name="dust_empty">No dust yet. Snapped files wait here for %1$d days, so you can always bring them back.</string>
+    <string name="dust_auto">Dust is swept automatically after %1$d days.</string>
+    <string name="dust_history">Snap history</string>
+    <string name="dust_sweep_hold">Hold to sweep all dust · frees %1$s</string>
+    <string name="dust_swept">Dust swept: %1$s freed</string>
+    <string name="dust_auto_swept">Old dust swept: %1$s freed</string>
+    <string name="dust_title">Dust</string>
+    <string name="bring_back">Bring back</string>
+    <string name="batch_line">%1$s files · %2$s</string>
+
+    <string name="reverse_snap">Reverse snap</string>
+    <string name="reverse_sub">%1$s files · %2$s · %3$s</string>
+    <string name="reversed">Reverse snap: %1$s files are back</string>
+    <string name="reversed_rescan">Some files came back with a new name. Scan again to see them in the lists.</string>
+
+    <string name="snap_hold">Hold to snap · %1$s · %2$s</string>
+    <string name="snap_hold_none">Select files to snap</string>
+    <string name="hold_hint">Keep your finger down to snap</string>
+    <string name="snap_done">%1$s files turned to dust · %2$s</string>
+    <string name="not_moved">%1$s could not be moved</string>
+    <string name="undo">Undo</string>
+
+    <string name="sel_info">%1$s of %2$s selected · %3$s</string>
+    <string name="sel_all">All</string>
+    <string name="sel_none">None</string>
+    <string name="sort_size">Biggest first</string>
+    <string name="sort_date">Oldest first</string>
+    <string name="tip_dups">Copies are selected, originals are not. Long-press to preview.</string>
+    <string name="tip_memes">A guess based on size and shape. Have a look before snapping. Long-press to preview.</string>
+    <string name="tip_default">Tap to select · long-press to preview</string>
+    <string name="group_original">Group %1$d · original</string>
+    <string name="group_copy">Group %1$d · copy</string>
+    <string name="warn_full_groups">Careful: in %1$s groups every copy is selected.</string>
+
+    <string name="play">Play</string>
+    <string name="stop">Stop</string>
+    <string name="close">Close</string>
+    <string name="cant_play">This file can\'t be played</string>
+
+    <string name="wa_note_title">WhatsApp chats and groups</string>
+    <string name="wa_note">WhatsApp doesn\'t record in your folders which chat a file came from. That link lives in its private, encrypted database, so no other app can filter by group. To clean by chat, use WhatsApp › Settings › Storage and data › Manage storage. Then come back here for duplicates and memes.</string>
+    <string name="open_whatsapp">Open WhatsApp</string>
+    <string name="footer">Free software under the GPLv3</string>
+    <string name="view_source">Source code</string>
+    <string name="busy">Wait for the current task to finish</string>
+    <string name="systrash_done">System trash emptied: %1$s freed</string>
+    <string name="no_copies">No copies left to snap</string>
+</resources>

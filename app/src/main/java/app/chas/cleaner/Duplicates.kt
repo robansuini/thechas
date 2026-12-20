@@ -1,0 +1,158 @@
+package app.chas.cleaner
+
+import android.content.res.Resources
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.text.NumberFormat
+import java.util.BitSet
+
+class DupResult(
+    val groupOf: IntArray,   // group of each file, -1 if it has no duplicates
+    val keep: BitSet,        // the copy kept in each group
+    val order: IntArray,     // members of all groups, grouped, with the kept copy first
+    val groups: Int,
+)
+
+/**
+ * Duplicates in three steps, to read as little as possible from storage:
+ * 1) same size (free, it is already in the index),
+ * 2) partial fingerprint: first and last 32 KB,
+ * 3) full MD5 hash, only for files still tied.
+ */
+class DupFinder(private val idx: FileIndex) : Job {
+    @Volatile private var cancelled = false
+    @Volatile private var phase = R.string.phase_prepare
+    @Volatile private var done = 0
+    @Volatile private var total = 0
+
+    override fun cancel() { cancelled = true }
+    override fun status(r: Resources): String {
+        val nf = NumberFormat.getIntegerInstance()
+        return r.getString(R.string.status_dups, r.getString(phase), nf.format(done), nf.format(total))
+    }
+
+    private val buf = ByteArray(64 * 1024)
+    private val md: MessageDigest = MessageDigest.getInstance("MD5")
+
+    private fun eligible(i: Int): Boolean {
+        val f = idx.flags[i]
+        if (!idx.alive(i) || idx.sizes[i] < 1024) return false
+        if (f and F.DOTFILE != 0 || f and F.THUMB_CACHE != 0) return false
+        if (f and F.WA != 0) return f and F.WA_MEDIA != 0     // never WhatsApp databases or backups
+        if (f and F.APPDIR != 0) return false                  // never touch other apps' data
+        if (f and F.HIDDEN_DIR != 0) return false
+        return true
+    }
+
+    private fun partial(path: String, size: Long): ByteArray? = try {
+        md.reset()
+        RandomAccessFile(path, "r").use { raf ->
+            if (size <= 64 * 1024) {
+                raf.readFully(buf, 0, size.toInt()); md.update(buf, 0, size.toInt())
+            } else {
+                raf.readFully(buf, 0, 32 * 1024); md.update(buf, 0, 32 * 1024)
+                raf.seek(size - 32 * 1024)
+                raf.readFully(buf, 0, 32 * 1024); md.update(buf, 0, 32 * 1024)
+            }
+        }
+        md.digest()
+    } catch (e: Exception) { null }
+
+    private fun full(path: String): ByteArray? = try {
+        md.reset()
+        FileInputStream(path).use { s ->
+            while (true) {
+                if (cancelled) return null
+                val r = s.read(buf)
+                if (r < 0) break
+                md.update(buf, 0, r)
+            }
+        }
+        md.digest()
+    } catch (e: Exception) { null }
+
+    private fun key(d: ByteArray): String = d.joinToString("") { "%02x".format(it) }
+
+    /** Groups ids by a fingerprint; returns only groups with 2 or more. */
+    private fun groupBy(ids: IntArray, hash: (Int) -> ByteArray?): List<IntArray> {
+        val map = HashMap<String, MutableList<Int>>()
+        for (i in ids) {
+            if (cancelled) return emptyList()
+            val h = hash(i)
+            done++
+            if (h != null) map.getOrPut(key(h)) { ArrayList(2) }.add(i)
+        }
+        return map.values.filter { it.size >= 2 }.map { it.toIntArray() }
+    }
+
+    /** Which copy to keep: the camera one, then the one not from WhatsApp, then the oldest. */
+    private fun score(i: Int): Long {
+        val f = idx.flags[i]
+        var s = 0L
+        if (f and F.CAMERA != 0) s += 8
+        if (f and F.WA == 0) s += 4
+        if (f and F.WA_SENT == 0) s += 2
+        if (f and F.DOWNLOAD == 0) s += 1
+        // on equal score, the oldest wins
+        return (s shl 44) + ((1L shl 43) - (idx.mtimes[i] / 1000).coerceIn(0, (1L shl 43) - 1))
+    }
+
+    fun run(): DupResult? {
+        // 1) by size
+        val packed = LongArray(idx.count)
+        var m = 0
+        for (i in 0 until idx.count) if (eligible(i)) packed[m++] = (idx.sizes[i] shl 24) or i.toLong()
+        val sorted = packed.copyOf(m)
+        sorted.sort()
+
+        val sameSize = ArrayList<IntArray>()
+        var a = 0
+        while (a < m) {
+            val s = sorted[a] ushr 24
+            var b = a + 1
+            while (b < m && (sorted[b] ushr 24) == s) b++
+            if (b - a >= 2) sameSize.add(IntArray(b - a) { (sorted[a + it] and 0xFFFFFF).toInt() })
+            a = b
+        }
+
+        // 2) partial fingerprint
+        phase = R.string.phase_compare
+        done = 0
+        total = sameSize.sumOf { it.size }
+        val partialGroups = ArrayList<IntArray>()
+        for (g in sameSize) {
+            if (cancelled) return null
+            val size = idx.sizes[g[0]]
+            partialGroups.addAll(groupBy(g) { partial(idx.path(it), size) })
+        }
+
+        // 3) full hash only where the partial fingerprint doesn't cover the whole file
+        phase = R.string.phase_verify
+        done = 0
+        total = partialGroups.sumOf { if (idx.sizes[it[0]] > 64 * 1024) it.size else 0 }
+        val finalGroups = ArrayList<IntArray>()
+        for (g in partialGroups) {
+            if (cancelled) return null
+            if (idx.sizes[g[0]] <= 64 * 1024) finalGroups.add(g)
+            else finalGroups.addAll(groupBy(g) { full(idx.path(it)) })
+        }
+
+        // Result: sorted by wasted space
+        finalGroups.sortByDescending { idx.sizes[it[0]] * (it.size - 1) }
+        val groupOf = IntArray(idx.count) { -1 }
+        val keep = BitSet(idx.count)
+        val order = IntArray(finalGroups.sumOf { it.size })
+        var o = 0
+        finalGroups.forEachIndexed { gi, g ->
+            val keeper = g.maxByOrNull { score(it) }!!
+            keep.set(keeper)
+            order[o++] = keeper
+            for (i in g) {
+                groupOf[i] = gi
+                if (i != keeper) order[o++] = i
+            }
+        }
+        return DupResult(groupOf, keep, order, finalGroups.size)
+    }
+}
