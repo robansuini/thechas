@@ -1,0 +1,6 @@
+Important fix: please update before your next clean-up.
+- A list left open while a new scan finished could snap files you had not selected.
+- Thumbnails always match their file after a new scan.
+- A copy is only snapped if it and the one you keep are unchanged.
+- Undo is more reliable, and says if a file could not come back.
+- Tapping near the right edge of a list now selects the file.
