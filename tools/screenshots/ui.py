@@ -133,15 +133,14 @@ if __name__ == "__main__":
     # One capture mid-snap for the dust effect, then the result.
     press = subprocess.Popen(["adb", "shell", "input", "swipe", "540", "1740", "540", "1740", "1100"])
     time.sleep(1.25)
-    with open(os.path.join(OUT, "5_snapping.png"), "wb") as f:
+    with open(os.path.join(OUT, "5_snap.png"), "wb") as f:
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
     press.wait()
     wait("turned to dust", 120)
-    shot("5_snapped")
     back()
 
     top()
-    scroll_to("in dust")
+    scroll_to("in dust", tries=30)
     tap_near("Dust", "Review")
     wait("Snap history", 30)
     shot("6_dust")
