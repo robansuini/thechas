@@ -19,6 +19,10 @@ adb shell df -h /data || true
 adb install -r "$APK"
 adb shell appops set --uid app.chas.cleaner MANAGE_EXTERNAL_STORAGE allow
 
+# Density first: changing it restarts the status bar, which would drop demo mode
+if [ -n "${DENSITY:-}" ]; then adb shell wm density "$DENSITY"; sleep 6; fi
+adb shell wm size; adb shell wm density
+
 # Clean status bar
 adb shell settings put global sysui_demo_allowed 1
 for c in "enter" "clock -e hhmm 0941" "battery -e level 100 -e plugged false" \
@@ -29,7 +33,5 @@ for c in "enter" "clock -e hhmm 0941" "battery -e level 100 -e plugged false" \
   adb shell am broadcast -a com.android.systemui.demo -e command "$cmd" "$@" >/dev/null
 done
 
-if [ -n "${DENSITY:-}" ]; then adb shell wm density "$DENSITY"; sleep 2; fi
-adb shell wm size; adb shell wm density
 adb shell am start -W -n app.chas.cleaner/.MainActivity
 SHOTS="$OUT" python3 ui.py || { adb exec-out screencap -p > "$OUT/failed.png"; adb shell uiautomator dump /sdcard/ui.xml; adb pull /sdcard/ui.xml "$OUT/failed.xml"; exit 1; }

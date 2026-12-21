@@ -111,6 +111,14 @@ def back():
     time.sleep(1.5)
 
 
+def home():
+    """Go back until the home screen shows (a snackbar can swallow one back press)."""
+    for _ in range(4):
+        if find("Quick snaps"):
+            return
+        back()
+
+
 if __name__ == "__main__":
     # Store screenshot tour
     wait("Scan my phone", 60)
@@ -148,7 +156,7 @@ if __name__ == "__main__":
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
     press.wait()
     wait("turned to dust", 120)
-    back()
+    home()
 
     top()
     scroll_to("in dust", tries=30)
