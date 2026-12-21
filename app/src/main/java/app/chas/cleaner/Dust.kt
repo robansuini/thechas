@@ -5,6 +5,7 @@ import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
 import java.io.FileWriter
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.text.NumberFormat
 
@@ -24,6 +25,86 @@ object Dust {
     private const val MANIFEST = "manifest.tsv"
     private const val META = "snap.meta"
     private const val NOMEDIA = ".nomedia"
+    /** First line of manifests whose paths are escaped (older manifests have plain paths). */
+    private const val HEADER = "#chas-manifest 2"
+    /** Longest file name the file systems Android uses accept, in UTF-8 bytes. */
+    private const val NAME_MAX = 255
+    private var lastId = 0L
+
+    /**
+     * A new batch id: its time, made unique so two snaps in the same millisecond (or after the
+     * clock went back) never share a folder.
+     */
+    @Synchronized
+    fun newBatchId(volumes: List<String>): Long {
+        var id = maxOf(System.currentTimeMillis(), lastId + 1)
+        while (volumes.any { File(root(it), id.toString()).exists() }) id++
+        lastId = id
+        return id
+    }
+
+    /** Escapes the characters that would break a manifest line. */
+    fun escape(s: String): String {
+        if (s.none { it == '\\' || it == '\t' || it == '\n' || it == '\r' }) return s
+        val b = StringBuilder(s.length + 8)
+        for (c in s) when (c) {
+            '\\' -> b.append("\\\\")
+            '\t' -> b.append("\\t")
+            '\n' -> b.append("\\n")
+            '\r' -> b.append("\\r")
+            else -> b.append(c)
+        }
+        return b.toString()
+    }
+
+    fun unescape(s: String): String {
+        if ('\\' !in s) return s
+        val b = StringBuilder(s.length)
+        var k = 0
+        while (k < s.length) {
+            val c = s[k++]
+            if (c != '\\' || k == s.length) { b.append(c); continue }
+            when (val e = s[k++]) {
+                't' -> b.append('\t')
+                'n' -> b.append('\n')
+                'r' -> b.append('\r')
+                else -> b.append(e)
+            }
+        }
+        return b.toString()
+    }
+
+    /** [prefix] + [name], dropping characters from the start of the name if it would be too long. */
+    fun fitName(prefix: String, name: String): String {
+        var n = name
+        while (n.isNotEmpty() && (prefix + n).toByteArray(Charsets.UTF_8).size > NAME_MAX) n = n.substring(n.offsetByCodePoints(0, 1))
+        return prefix + n
+    }
+
+    /**
+     * Moves [src] back to [orig] without ever replacing a file: if the name is taken it tries
+     * restored_<name>, restored_2_<name>, … Returns where it ended up, or null.
+     */
+    private fun moveBack(src: File, orig: File): File? {
+        val parent = orig.parentFile ?: return null
+        parent.mkdirs()
+        for (n in 0 until 100) {
+            val dst = when (n) {
+                0 -> orig
+                1 -> File(parent, fitName("restored_", orig.name))
+                else -> File(parent, fitName("restored_${n}_", orig.name))
+            }
+            try {
+                Files.move(src.toPath(), dst.toPath())   // no REPLACE_EXISTING: fails if dst exists
+                return dst
+            } catch (e: FileAlreadyExistsException) {
+                continue
+            } catch (e: Exception) {
+                return null
+            }
+        }
+        return null
+    }
 
     fun skipDirs(root: String): Set<String> = setOf("$root/$DIR", "$root/$PREVIOUS_DIR")
 
@@ -87,7 +168,11 @@ object Dust {
     private fun dirsOf(volumes: List<String>, b: SnapBatch): List<File> =
         volumes.map { File(root(it), b.id.toString()) }.filter { it.isDirectory }
 
-    /** Writes a snap into the dust. */
+    /**
+     * Writes a snap into the dust. Each file is stored under its sequence number (so long names
+     * never overflow), and its manifest line is on disk before the file moves: if the app is
+     * killed mid-snap, every file already in the dust can still be brought back.
+     */
     class Writer(private val volumes: List<String>, val id: Long, private val label: String) : Closeable {
         private val writers = HashMap<String, BufferedWriter>()
         private val counts = HashMap<String, LongArray>()
@@ -96,17 +181,23 @@ object Dust {
         fun move(f: File, size: Long): Boolean {
             val vol = volumes.firstOrNull { f.path.startsWith("$it/") } ?: return false
             val dir = File(root(vol), id.toString())
-            if (!dir.isDirectory) {
-                if (!dir.mkdirs()) return false
-                try { File(root(vol), NOMEDIA).createNewFile() } catch (e: Exception) { }
-            }
-            val stored = "${seq++}_${f.name}"
-            if (!f.renameTo(File(dir, stored))) return false
-            val w = writers.getOrPut(vol) { BufferedWriter(FileWriter(File(dir, MANIFEST), true)) }
-            w.write(stored); w.write("\t"); w.write(f.path); w.write("\n")
-            val c = counts.getOrPut(vol) { LongArray(2) }
-            c[0]++; c[1] += size
-            return true
+            return try {
+                if (!dir.isDirectory) {
+                    if (!dir.mkdirs()) return false
+                    try { File(root(vol), NOMEDIA).createNewFile() } catch (e: Exception) { }
+                }
+                val stored = (seq++).toString()
+                val w = writers.getOrPut(vol) {
+                    BufferedWriter(FileWriter(File(dir, MANIFEST), true)).apply { write(HEADER); write("\n") }
+                }
+                w.write(stored); w.write("\t"); w.write(escape(f.path)); w.write("\n")
+                w.flush()
+                // A line whose file never moved is skipped when restoring.
+                if (!f.renameTo(File(dir, stored))) return false
+                val c = counts.getOrPut(vol) { LongArray(2) }
+                c[0]++; c[1] += size
+                true
+            } catch (e: Exception) { false }
         }
 
         override fun close() {
@@ -114,11 +205,18 @@ object Dust {
             for ((vol, c) in counts) {
                 try {
                     File(File(root(vol), id.toString()), META)
-                        .writeText("label=${label.replace('\n', ' ')}\ncount=${c[0]}\nbytes=${c[1]}\n")
+                        .writeText("label=${label.replace('\n', ' ').replace('\r', ' ')}\ncount=${c[0]}\nbytes=${c[1]}\n")
                 } catch (e: Exception) { }
             }
         }
     }
+
+    /** True if the snap folder still holds files of the user (not just our bookkeeping). */
+    private fun hasUserFiles(d: File): Boolean = try {
+        Files.newDirectoryStream(d.toPath()).use { ds ->
+            ds.any { val n = it.fileName.toString(); n != MANIFEST && n != META && n != NOMEDIA }
+        }
+    } catch (e: Exception) { true }
 
     /**
      * Reverse snap: moves each file back to its original path.
@@ -130,25 +228,30 @@ object Dust {
             val manifest = File(d, MANIFEST)
             if (!manifest.exists()) continue
             val pending = StringBuilder()
+            var escaped = false
+            var first = true
             manifest.forEachLine { line ->
+                if (first) {
+                    first = false
+                    if (line == HEADER) { escaped = true; return@forEachLine }
+                }
                 val tab = line.indexOf('\t')
                 if (tab <= 0) return@forEachLine
+                // Older manifests store "<seq>_<name>" and plain paths; both still restore.
                 val src = File(d, line.substring(0, tab))
-                val orig = line.substring(tab + 1)
+                val orig = line.substring(tab + 1).let { if (escaped) unescape(it) else it }
                 if (!src.exists()) return@forEachLine
-                var dst = File(orig)
-                if (dst.exists()) dst = File(dst.parentFile, "restored_" + dst.name)
-                dst.parentFile?.mkdirs()
-                if (src.renameTo(dst)) { out.add(orig to dst.path); progress(out.size) }
+                val dst = moveBack(src, File(orig))
+                if (dst != null) { out.add(orig to dst.path); progress(out.size) }
                 else pending.append(line).append('\n')
             }
-            if (pending.isEmpty()) {
-                manifest.delete()
-                File(d, META).delete()
+            if (pending.isEmpty()) manifest.delete()
+            else manifest.writeText((if (escaped) HEADER + "\n" else "") + pending)
+            File(d, META).delete()   // recomputed by counting if anything is left
+            // Only drop the folder once nothing of the user's is left in it.
+            if (!hasUserFiles(d)) {
+                File(d, NOMEDIA).delete()
                 d.delete()
-            } else {
-                manifest.writeText(pending.toString())
-                File(d, META).delete()   // recomputed by counting
             }
         }
         return out
@@ -188,15 +291,20 @@ object Dust {
 
 // ------------------------------------------------------------------ jobs
 
-/** Snap: moves the selection into the dust. */
+/**
+ * Snap: moves the selection into the dust. [mayMove], when given, is asked right before each
+ * file moves (on this background thread), e.g. to check that a duplicate's original is still there.
+ * The index is not touched here: [moved] is applied on the main thread once the job is done.
+ */
 class Snapper(
     private val idx: FileIndex,
     private val ids: IntArray,
     private val volumes: List<String>,
-    label: String,
+    private val label: String,
+    private val mayMove: ((Int) -> Boolean)? = null,
 ) : Job {
-    val batchId = System.currentTimeMillis()
-    private val writer = Dust.Writer(volumes, batchId, label)
+    var batchId = 0L
+        private set
     @Volatile private var cancelled = false
     @Volatile private var done = 0
     var ok = 0
@@ -215,14 +323,16 @@ class Snapper(
     }
 
     fun run() {
-        writer.use { w ->
+        batchId = Dust.newBatchId(volumes)
+        Dust.Writer(volumes, batchId, label).use { w ->
             for (i in ids) {
                 if (cancelled) break
                 done++
                 if (!idx.alive(i)) continue
+                if (mayMove != null && !mayMove.invoke(i)) { failed++; continue }
                 val path = idx.path(i)
                 if (w.move(File(path), idx.sizes[i])) {
-                    idx.gone.set(i); ok++; bytes += idx.sizes[i]; moved.add(i); removedPaths.add(path)
+                    ok++; bytes += idx.sizes[i]; moved.add(i); removedPaths.add(path)
                 } else failed++
             }
         }
@@ -262,6 +372,8 @@ class SysTrashEmptier(private val idx: FileIndex) : Job {
     @Volatile var bytes = 0L
         private set
     val removedPaths = ArrayList<String>()
+    /** Files no longer on disk; applied to the index on the main thread once the job is done. */
+    val removed = ArrayList<Int>()
 
     override fun cancel() { cancelled = true }
     override fun status(r: Resources): String =
@@ -273,9 +385,11 @@ class SysTrashEmptier(private val idx: FileIndex) : Job {
             if (idx.flags[i] and F.SYS_TRASH == 0 || !idx.alive(i)) continue
             val path = idx.path(i)
             val f = File(path)
-            if (f.delete() || !f.exists()) {
-                idx.gone.set(i); count++; bytes += idx.sizes[i]; removedPaths.add(path)
-            }
+            if (f.delete()) {
+                count++; bytes += idx.sizes[i]
+            } else if (f.exists()) continue
+            // deleted now, or already gone (only what was really deleted counts as freed)
+            removed.add(i); removedPaths.add(path)
         }
     }
 

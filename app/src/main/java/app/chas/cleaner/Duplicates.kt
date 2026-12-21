@@ -1,6 +1,7 @@
 package app.chas.cleaner
 
 import android.content.res.Resources
+import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -12,13 +13,42 @@ class DupResult(
     val keep: BitSet,        // the copy kept in each group
     val order: IntArray,     // members of all groups, grouped, with the kept copy first
     val groups: Int,
-)
+    val starts: IntArray,    // group g is order[starts[g] until starts[g + 1]]
+) {
+    fun keeper(g: Int) = order[starts[g]]
+
+    /**
+     * Guard for a snap of [ids], checked on the snapping thread right before each move:
+     * a duplicate may only go if some copy of its group that is not being snapped is still
+     * on disk. If the user chose every copy of a group (they were warned), that is respected.
+     */
+    fun survivorCheck(idx: FileIndex, ids: IntArray): (Int) -> Boolean {
+        val sel = BitSet(idx.count)
+        for (i in ids) sel.set(i)
+        val known = HashMap<Int, Boolean>()
+        return check@{ i ->
+            val g = if (i < groupOf.size) groupOf[i] else -1
+            if (g < 0) return@check true
+            known.getOrPut(g) {
+                var outside = false
+                var survives = false
+                for (k in starts[g] until starts[g + 1]) {
+                    val m = order[k]
+                    if (sel.get(m) || !idx.alive(m)) continue
+                    outside = true
+                    if (File(idx.path(m)).exists()) { survives = true; break }
+                }
+                !outside || survives
+            }
+        }
+    }
+}
 
 /**
  * Duplicates in three steps, to read as little as possible from storage:
  * 1) same size (free, it is already in the index),
  * 2) partial fingerprint: first and last 32 KB,
- * 3) full MD5 hash, only for files still tied.
+ * 3) full SHA-256 hash, only for files still tied.
  */
 class DupFinder(private val idx: FileIndex) : Job {
     @Volatile private var cancelled = false
@@ -33,21 +63,23 @@ class DupFinder(private val idx: FileIndex) : Job {
     }
 
     private val buf = ByteArray(64 * 1024)
-    private val md: MessageDigest = MessageDigest.getInstance("MD5")
+    private val md: MessageDigest = MessageDigest.getInstance("SHA-256")
 
     private fun eligible(i: Int): Boolean {
         val f = idx.flags[i]
         if (!idx.alive(i) || idx.sizes[i] < 1024) return false
         if (f and F.DOTFILE != 0 || f and F.THUMB_CACHE != 0) return false
+        // Hidden folders are skipped, WhatsApp's .Statuses excepted on purpose (viewed statuses).
+        if (f and F.HIDDEN_DIR != 0 && f and F.WA_STATUS == 0) return false
         if (f and F.WA != 0) return f and F.WA_MEDIA != 0     // never WhatsApp databases or backups
-        if (f and F.APPDIR != 0) return false                  // never touch other apps' data
-        if (f and F.HIDDEN_DIR != 0) return false
+        if (f and F.APPDIR != 0) return f and F.TELEGRAM != 0  // other apps' data: only Telegram's media
         return true
     }
 
     private fun partial(path: String, size: Long): ByteArray? = try {
         md.reset()
         RandomAccessFile(path, "r").use { raf ->
+            if (raf.length() != size) return null   // changed since the scan
             if (size <= 64 * 1024) {
                 raf.readFully(buf, 0, size.toInt()); md.update(buf, 0, size.toInt())
             } else {
@@ -59,17 +91,19 @@ class DupFinder(private val idx: FileIndex) : Job {
         md.digest()
     } catch (e: Exception) { null }
 
-    private fun full(path: String): ByteArray? = try {
+    private fun full(path: String, size: Long): ByteArray? = try {
         md.reset()
+        var total = 0L
         FileInputStream(path).use { s ->
             while (true) {
                 if (cancelled) return null
                 val r = s.read(buf)
                 if (r < 0) break
                 md.update(buf, 0, r)
+                total += r
             }
         }
-        md.digest()
+        if (total != size) null else md.digest()   // changed since the scan
     } catch (e: Exception) { null }
 
     private fun key(d: ByteArray): String = d.joinToString("") { "%02x".format(it) }
@@ -135,7 +169,7 @@ class DupFinder(private val idx: FileIndex) : Job {
         for (g in partialGroups) {
             if (cancelled) return null
             if (idx.sizes[g[0]] <= 64 * 1024) finalGroups.add(g)
-            else finalGroups.addAll(groupBy(g) { full(idx.path(it)) })
+            else finalGroups.addAll(groupBy(g) { full(idx.path(it), idx.sizes[it]) })
         }
 
         // Result: sorted by wasted space
@@ -143,8 +177,10 @@ class DupFinder(private val idx: FileIndex) : Job {
         val groupOf = IntArray(idx.count) { -1 }
         val keep = BitSet(idx.count)
         val order = IntArray(finalGroups.sumOf { it.size })
+        val starts = IntArray(finalGroups.size + 1)
         var o = 0
         finalGroups.forEachIndexed { gi, g ->
+            starts[gi] = o
             val keeper = g.maxByOrNull { score(it) }!!
             keep.set(keeper)
             order[o++] = keeper
@@ -153,6 +189,7 @@ class DupFinder(private val idx: FileIndex) : Job {
                 if (i != keeper) order[o++] = i
             }
         }
-        return DupResult(groupOf, keep, order, finalGroups.size)
+        starts[finalGroups.size] = o
+        return DupResult(groupOf, keep, order, finalGroups.size, starts)
     }
 }

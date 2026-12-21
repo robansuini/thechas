@@ -46,8 +46,19 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
+    // Lint runs on its own in CI (lintDebug) and fails the build on errors; release builds
+    // also run the quick "vital" check.
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+dependencies {
+    // Unit tests only: nothing here goes into the APK, which has no runtime dependencies.
+    testImplementation("junit:junit:4.13.2")
 }

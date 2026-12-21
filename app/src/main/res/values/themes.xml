@@ -2,7 +2,11 @@
 <resources>
     <style name="Chas" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@drawable/ic_bg</item>
+        <!-- Edge-to-edge on Android 11-14 too: transparent bars with light icons over the dark background. -->
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:colorAccent">#FFFFB547</item>
     </style>
 </resources>
