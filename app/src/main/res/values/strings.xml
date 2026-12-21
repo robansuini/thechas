@@ -94,6 +94,11 @@
     <string name="sel_none">None</string>
     <string name="sort_size">Biggest first</string>
     <string name="sort_date">Oldest first</string>
+    <string name="sort_small">Smallest first</string>
+    <string name="sort_new">Newest first</string>
+    <string name="sort_name">Name A–Z</string>
+    <string name="sort_type">Type</string>
+    <string name="sort_label">Sort: %1$s</string>
     <string name="tip_dups">Copies are selected, originals are not. Long-press to preview.</string>
     <string name="tip_memes">A guess based on shape, size and how often an image arrived. Have a look before snapping. Long-press to preview.</string>
     <string name="tip_default">Tap to select · long-press to preview</string>

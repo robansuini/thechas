@@ -36,6 +36,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -47,6 +48,14 @@ import java.util.BitSet
 class MainActivity : Activity() {
 
     private companion object {
+        const val SORT_SIZE_DESC = 0
+        const val SORT_SIZE_ASC = 1
+        const val SORT_DATE_NEW = 2
+        const val SORT_DATE_OLD = 3
+        const val SORT_NAME = 4
+        const val SORT_TYPE = 5
+        val SORT_LABELS = intArrayOf(R.string.sort_size, R.string.sort_small, R.string.sort_new,
+            R.string.sort_date, R.string.sort_name, R.string.sort_type)
         const val PERM = -1
         const val HOME = 0
         const val LIST = 1
@@ -87,7 +96,7 @@ class MainActivity : Activity() {
     private var dupMode = false
     private var gridMode = false
     private var memesMode = false
-    private var sortByDate = false
+    private var sortMode = SORT_SIZE_DESC
     private val selected = BitSet()
     private var selInfo: TextView? = null
     private var warnTv: TextView? = null
@@ -874,7 +883,7 @@ class MainActivity : Activity() {
         dupMode = true
         memesMode = false
         gridMode = false
-        sortByDate = false
+        sortMode = SORT_SIZE_DESC
         listIds = dupListIds()
         selected.clear()
         for (i in dupCopies()) selected.set(i)
@@ -886,7 +895,7 @@ class MainActivity : Activity() {
         listTitle = title
         dupMode = dups
         memesMode = memes
-        sortByDate = false
+        sortMode = SORT_SIZE_DESC
         selected.clear()
         listIds = sortIds(ids, true) { idx.sizes[it] }
         var visual = 0
@@ -912,7 +921,11 @@ class MainActivity : Activity() {
         val chips = hbox().apply { setPadding(dp(16), 0, dp(16), dp(10)) }
         chips.addView(pill(str(R.string.sel_all), Pal.CARD) { selectAll(true) }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
         chips.addView(pill(str(R.string.sel_none), Pal.CARD) { selectAll(false) }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-        if (!dupMode) chips.addView(pill(str(if (sortByDate) R.string.sort_date else R.string.sort_size), Pal.CARD) { toggleSort() })
+        if (!dupMode) {
+            lateinit var sortChip: View
+            sortChip = pill(str(R.string.sort_label, str(SORT_LABELS[sortMode])), Pal.CARD) { pickSort(sortChip) }
+            chips.addView(sortChip)
+        }
         root.addView(chips)
 
         warnTv = tv("", 12f, Pal.DANGER, true).apply { setPadding(dp(20), 0, dp(20), dp(6)); visibility = View.GONE }
@@ -980,12 +993,41 @@ class MainActivity : Activity() {
         updateSelInfo()
     }
 
-    private fun toggleSort() {
-        val idx = Store.index ?: return
-        sortByDate = !sortByDate
-        listIds = if (sortByDate) sortIds(listIds, false) { idx.mtimes[it] / 1000 }
-        else sortIds(listIds, true) { idx.sizes[it] }
-        showList()
+    /** Sorts a list of file ids for the list screen. Number keys use the packed sort; names compare once each. */
+    private fun sortList(idx: FileIndex, ids: IntArray, mode: Int): IntArray = when (mode) {
+        SORT_SIZE_ASC -> sortIds(ids, false) { idx.sizes[it] }
+        SORT_DATE_NEW -> sortIds(ids, true) { idx.mtimes[it] / 1000 }
+        SORT_DATE_OLD -> sortIds(ids, false) { idx.mtimes[it] / 1000 }
+        SORT_NAME, SORT_TYPE -> {
+            val col = java.text.Collator.getInstance().apply { strength = java.text.Collator.PRIMARY }
+            val keys = arrayOfNulls<java.text.CollationKey>(ids.size)
+            val ext = arrayOfNulls<String>(ids.size)
+            for (k in ids.indices) {
+                val n = idx.name(ids[k])
+                if (mode == SORT_NAME) keys[k] = col.getCollationKey(n)
+                if (mode == SORT_TYPE) ext[k] = n.substringAfterLast('.', "").lowercase()
+            }
+            val order = (ids.indices).toMutableList()
+            if (mode == SORT_NAME) order.sortWith { a, b -> keys[a]!!.compareTo(keys[b]!!) }
+            else order.sortWith(compareBy<Int>({ F.kind(idx.flags[ids[it]]) }, { ext[it] }).thenByDescending { idx.sizes[ids[it]] })
+            IntArray(ids.size) { ids[order[it]] }
+        }
+        else -> sortIds(ids, true) { idx.sizes[it] }
+    }
+
+    private fun pickSort(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        SORT_LABELS.forEachIndexed { k, res -> menu.menu.add(0, k, k, str(res)) }
+        menu.setOnMenuItemClickListener { item ->
+            if (item.itemId != sortMode) {
+                sortMode = item.itemId
+                val idx = Store.index
+                if (idx != null) listIds = sortList(idx, listIds, sortMode)
+                showList()
+            }
+            true
+        }
+        menu.show()
     }
 
     private fun updateSelInfo() {
