@@ -42,7 +42,6 @@ def wait(text, timeout=120, gone=False):
         if present != gone:
             return
         time.sleep(2)
-    adb("exec-out", "screencap", "-p", check=False)
     sys.exit(f"timeout waiting for {'no ' if gone else ''}'{text}'")
 
 
@@ -124,15 +123,16 @@ if __name__ == "__main__":
     tap_near("Probable memes", "Review")
     wait("Sort:")
     tap("All", exact=True)
-    wait("Hold to snap")
+    wait("selected", 10)
     shot("4_memes")
-    hold("Hold to snap")
+    # The hold bar draws its own label, so it isn't in the UI dump: press it where it sits.
+    adb("shell", "input", "swipe", "540", "1740", "540", "1740", "2200")
     wait("turned to dust", 120)
     shot("5_snapped")
     back()
 
     top()
-    scroll_to("Hold to sweep")
+    scroll_to("in dust")
     tap_near("Dust", "Review")
     wait("Snap history", 30)
     shot("6_dust")
