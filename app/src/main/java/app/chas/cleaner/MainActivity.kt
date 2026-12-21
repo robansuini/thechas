@@ -323,7 +323,9 @@ class MainActivity : Activity() {
 
     private fun startMemes() {
         val idx = Store.index ?: return
-        val mf = MemeFinder(idx)
+        val b = windowManager.currentWindowMetrics.bounds
+        val screenRatio = maxOf(b.width(), b.height()).toDouble() / maxOf(1, minOf(b.width(), b.height()))
+        val mf = MemeFinder(idx, Store.dups, screenRatio)
         runJob(mf, FX_NONE, { mf.run() }) { r ->
             if (r != null) Store.memes = r
             if (screen == HOME) showHome()

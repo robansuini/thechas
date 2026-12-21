@@ -37,8 +37,10 @@ want, and it does it in the open:
 - **Duplicates** found in three cheap steps: same size, then first and last 32 KB, then a full
   hash. One original per group is kept (camera copy first, then the one not from WhatsApp or
   Downloads, then the oldest). One hold snaps all the copies.
-- **Probable memes**: WhatsApp images whose size and shape don't look like camera photos, plus
-  stickers and GIFs. Only image headers are read.
+- **Probable memes**: a score for received WhatsApp images, plus all stickers and GIFs. It uses
+  shape and size from the image header, bytes per pixel, whether the same image arrived more
+  than once, and phone-screen shapes. Only unclear images get a quick look at a tiny preview,
+  for flat areas, few colors and caption bands. Nothing leaves the phone.
 - **WhatsApp by type**, screenshots, downloads, APKs, big files, Telegram and thumbnail caches,
   filtered by age.
 - **System trash**: empties the `.trashed-…` files left by Files by Google and gallery apps in

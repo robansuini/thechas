@@ -1,19 +1,30 @@
 package app.chas.cleaner
 
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.text.NumberFormat
 import java.util.BitSet
 
 /**
- * "Probable meme" heuristic for images received through WhatsApp.
- * Only reads each image's header (width and height), never decodes the whole image.
+ * "Probable meme" score for images received through WhatsApp.
  *
- * WhatsApp compresses camera photos to ~1600 px with a 4:3 or 16:9 ratio.
- * Memes tend to be smaller, square or oddly shaped, and stickers and GIFs
- * always count.
+ * WhatsApp strips EXIF and recompresses camera photos to about 1600 px in a 4:3 or 16:9 shape,
+ * so the useful clues are cheap ones:
+ *  - shape and size, read from the image header only;
+ *  - bytes per pixel: flat colors and text compress far better than photos;
+ *  - the same image received more than once (viral images get forwarded), taken from the
+ *    duplicate pass that already ran;
+ *  - the tall shape of a phone screen (screenshots and memes made from them).
+ * Only images that are still unclear get one quick look at a tiny preview (about 64 px),
+ * checking for large flat areas, few colors and caption bands at the top or bottom.
+ * Stickers and GIFs always count.
  */
-class MemeFinder(private val idx: FileIndex) : Job {
+class MemeFinder(
+    private val idx: FileIndex,
+    private val dups: DupResult?,
+    private val screenRatio: Double,
+) : Job {
     @Volatile private var cancelled = false
     @Volatile private var done = 0
     @Volatile private var total = 0
@@ -24,7 +35,23 @@ class MemeFinder(private val idx: FileIndex) : Job {
         return r.getString(R.string.status_memes, nf.format(done), nf.format(total))
     }
 
-    private fun near(r: Double, target: Double) = kotlin.math.abs(r - target) < 0.03
+    private fun near(r: Double, target: Double, tol: Double = 0.03) = kotlin.math.abs(r - target) < tol
+
+    private fun received(i: Int): Boolean {
+        val f = idx.flags[i]
+        return f and F.WA_IMAGES != 0 && f and F.WA_SENT == 0
+    }
+
+    /** How many received copies of each duplicate group exist. */
+    private fun receivedCopies(): IntArray? {
+        val d = dups ?: return null
+        val counts = IntArray(d.groups)
+        for (i in 0 until idx.count) {
+            val g = d.groupOf[i]
+            if (g >= 0 && idx.alive(i) && received(i)) counts[g]++
+        }
+        return counts
+    }
 
     fun run(): BitSet? {
         val out = BitSet(idx.count)
@@ -35,12 +62,13 @@ class MemeFinder(private val idx: FileIndex) : Job {
             if (f and F.DOTFILE != 0) continue
             when {
                 f and (F.WA_STICKERS or F.WA_GIFS) != 0 -> out.set(i)
-                f and F.WA_IMAGES != 0 && f and F.WA_SENT == 0 &&
-                    (F.kind(f) == F.K_IMAGE || F.kind(f) == F.K_GIF) -> candidates.add(i)
+                received(i) && (F.kind(f) == F.K_IMAGE || F.kind(f) == F.K_GIF) -> candidates.add(i)
             }
         }
+        val copies = receivedCopies()
         total = candidates.size
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val px = IntArray(128 * 128)
         for (i in candidates) {
             if (cancelled) return null
             done++
@@ -51,12 +79,77 @@ class MemeFinder(private val idx: FileIndex) : Job {
             val w = opts.outWidth
             val h = opts.outHeight
             if (w <= 0 || h <= 0) continue
+
             val maxD = maxOf(w, h)
             val ratio = maxD.toDouble() / minOf(w, h)
             val cameraShape = near(ratio, 4.0 / 3) || near(ratio, 16.0 / 9)
-            val squarish = ratio < 1.12
-            if (squarish || (maxD <= 1280 && !cameraShape)) out.set(i)
+            val bpp = size.toDouble() / (w.toLong() * h)
+
+            var score = 0
+            if (ratio < 1.12) score += 2                                    // square or nearly
+            if (maxD <= 1280 && !cameraShape) score += 2                    // small, not a photo's shape
+            val g = dups?.groupOf?.get(i) ?: -1
+            if (g >= 0 && copies != null && copies[g] >= 2) score += 3      // received more than once
+            if (near(ratio, screenRatio, 0.02) || (ratio in 1.95..2.4 && !cameraShape)) score += 2  // phone-screen shape
+            if (bpp < 0.05) score += 1                                      // flat colors, text
+            if (bpp > 0.14) score -= 1                                      // photo-like detail
+            if (cameraShape && maxD >= 1500) score -= 2                     // how WhatsApp sends camera photos
+
+            if (score in 0..1) score += look(i, maxD, px)                   // unclear: one quick look
+            if (score >= 2) out.set(i)
         }
         return out
+    }
+
+    /**
+     * Decodes a preview of 64 to 127 px and scores it: +2 for large flat areas or caption bands,
+     * +1 for very few colors, -1 for a busy, photo-like picture.
+     */
+    private fun look(i: Int, maxD: Int, px: IntArray): Int {
+        var sample = 1
+        while (maxD / (sample * 2) >= 64) sample *= 2
+        val o = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bmp = try { BitmapFactory.decodeFile(idx.path(i), o) } catch (e: Throwable) { null } ?: return 0
+        try {
+            val w = minOf(bmp.width, 128)
+            val h = minOf(bmp.height, 128)
+            if (w < 8 || h < 8) return 0
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            val n = w * h
+
+            // Colors quantized to 3 bits per channel (512 bins)
+            val hist = IntArray(512)
+            for (k in 0 until n) {
+                val c = px[k]
+                hist[((c shr 21) and 7 shl 6) or ((c shr 13) and 7 shl 3) or ((c shr 5) and 7)]++
+            }
+            var top = 0
+            var distinct = 0
+            for (v in hist) { if (v > top) top = v; if (v > 0) distinct++ }
+            val topShare = top.toDouble() / n
+
+            var s = 0
+            if (topShare > 0.30 || band(px, w, h, 0) || band(px, w, h, h - maxOf(1, h / 8))) s += 2
+            if (distinct <= 40) s += 1
+            if (topShare < 0.08 && distinct > 150) s -= 1
+            return s
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** True when the rows from y0, one eighth of the height, are almost all plain white or black. */
+    private fun band(px: IntArray, w: Int, h: Int, y0: Int): Boolean {
+        val rows = maxOf(1, h / 8)
+        var plain = 0
+        for (y in y0 until minOf(h, y0 + rows)) for (x in 0 until w) {
+            val c = px[y * w + x]
+            val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+            if ((r > 225 && g > 225 && b > 225) || (r < 30 && g < 30 && b < 30)) plain++
+        }
+        return plain >= rows * w * 0.85
     }
 }

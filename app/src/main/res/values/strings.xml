@@ -95,7 +95,7 @@
     <string name="sort_size">Biggest first</string>
     <string name="sort_date">Oldest first</string>
     <string name="tip_dups">Copies are selected, originals are not. Long-press to preview.</string>
-    <string name="tip_memes">A guess based on size and shape. Have a look before snapping. Long-press to preview.</string>
+    <string name="tip_memes">A guess based on shape, size and how often an image arrived. Have a look before snapping. Long-press to preview.</string>
     <string name="tip_default">Tap to select · long-press to preview</string>
     <string name="group_original">Group %1$d · original</string>
     <string name="group_copy">Group %1$d · copy</string>
