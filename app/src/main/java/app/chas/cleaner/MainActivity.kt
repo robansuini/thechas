@@ -648,6 +648,9 @@ class MainActivity : Activity() {
             bar.freeable = freeable.toFloat() / total
         }
         c.addView(bar, lpm(MATCH, WRAP, t = dp(12)))
+        val free = if (freeable > 0) str(R.string.storage_free_after, Fmt.size(avail), Fmt.size(avail + freeable))
+        else str(R.string.storage_free, Fmt.size(avail))
+        c.addView(tv(free, 13f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(8)))
         return c
     }
 

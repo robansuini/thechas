@@ -11,6 +11,8 @@
     <string name="cancel">Cancel</string>
     <string name="storage_used">%1$s of %2$s used</string>
     <string name="storage_freeable">%1$s easy to free</string>
+    <string name="storage_free">%1$s free</string>
+    <string name="storage_free_after">%1$s free, %2$s after cleaning</string>
     <string name="scanned_summary">%1$s files · %2$s · scanned in %3$s s</string>
 
     <string name="status_scanning">Scanning… %1$s files · %2$s</string>
