@@ -1,5 +1,8 @@
 package app.chas.cleaner
 
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.BitSet
 
 /** Bits describing each file. The low 4 bits are the type; the rest, where it comes from. */
@@ -123,6 +126,12 @@ class FileIndex {
     fun dir(i: Int): String = dirs[dirOf[i]]
     fun path(i: Int) = dir(i) + "/" + name(i)
     fun alive(i: Int) = !gone.get(i)
+
+    /** True if the file is still on disk just as the scan saw it (same size and date). */
+    fun unchanged(i: Int): Boolean = try {
+        val a = Files.readAttributes(Paths.get(path(i)), BasicFileAttributes::class.java)
+        a.size() == sizes[i] && a.lastModifiedTime().toMillis() == mtimes[i]
+    } catch (e: Exception) { false }
 }
 
 /** Sorts indices by a numeric key without allocating objects (packs key and index into a Long). */
