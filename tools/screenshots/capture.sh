@@ -6,11 +6,11 @@ cd "$(dirname "$0")"
 adb wait-for-device
 adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
 
-# Fake storage (keeps file dates). WhatsApp's Android 11+ folder, or the old one if not writable.
-adb push --sync "$MOCK/." /sdcard/ >/dev/null || true
-if ! adb shell ls "/sdcard/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images" >/dev/null 2>&1; then
-  adb push "$MOCK/Android/media/com.whatsapp/WhatsApp" /sdcard/ >/dev/null
-fi
+# Fake storage, written straight to the storage folder as root (adb's normal route through
+# MediaStore refuses some file types in some folders), keeping file dates.
+adb root >/dev/null; sleep 3; adb wait-for-device
+adb push --sync "$MOCK/." /data/media/0/ >/dev/null
+adb shell 'chown -R media_rw:media_rw /data/media/0 && restorecon -R /data/media/0'
 adb shell du -sh /sdcard/ || true
 
 adb install -r "$APK"
