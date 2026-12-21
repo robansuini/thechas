@@ -78,6 +78,13 @@ Android 11+ (API 30). Open the project in Android Studio, or run
 signing key are signed with your debug key: fine for testing, but they won't update an official
 install.
 
+## Releases
+
+The version lives in `app/build.gradle.kts` (`versionCode` and `versionName`). To release, bump
+both, commit, and push a tag named `v<versionName>`, for example `v2.1.0`. GitHub Actions builds
+it, signs it with the official key and publishes `TheChas.apk` and `TheChas.aab` to Releases.
+Store texts for F-Droid and other stores live in `fastlane/metadata/android/`.
+
 ## Contributing
 
 Contributions are very welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first: the short

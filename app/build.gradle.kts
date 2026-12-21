@@ -11,9 +11,10 @@ android {
         applicationId = "app.chas.cleaner"
         minSdk = 30          // Android 11+
         targetSdk = 36
-        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionCode = 100 + run
-        versionName = "2.0.$run"
+        // Fixed here so anyone (F-Droid included) builds the same version from a tag.
+        // To release: bump both, commit, then push a tag named v<versionName>.
+        versionCode = 210
+        versionName = "2.1.0"
     }
 
     // Official releases are signed in GitHub Actions with a key stored in the repository's
