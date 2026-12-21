@@ -122,6 +122,8 @@ if __name__ == "__main__":
     back()
 
     tap_near("Probable memes", "Review")
+    wait("Sort:")
+    tap("All", exact=True)
     wait("Hold to snap")
     shot("4_memes")
     hold("Hold to snap")

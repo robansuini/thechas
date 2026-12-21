@@ -205,12 +205,16 @@ def save_jpeg(img, f, q):
 # ---------- other media ----------
 
 def video(f, seconds, size, seed):
-    hue = seed * 47 % 360
+    """A still landscape with moving film grain, so thumbnails look like real clips."""
+    w, h = (int(v) for v in size.split("x"))
+    still = f + ".png"
+    landscape(w, h, 9000 + seed).save(still)
     subprocess.run([
-        "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi",
-        "-i", f"testsrc2=size={size}:rate=30,hue=h={hue}",
-        "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "9M", "-pix_fmt", "yuv420p", f,
+        "ffmpeg", "-loglevel", "error", "-y", "-loop", "1", "-i", still,
+        "-vf", "noise=alls=18:allf=t+u,format=yuv420p", "-r", "30", "-t", str(seconds),
+        "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "9M", f,
     ], check=True)
+    os.remove(still)
 
 
 def blob(f, size):
@@ -261,7 +265,7 @@ def main():
     for i in range(40):
         ago = R.randint(1, 500)
         f = path("wa_img", f"IMG-{date_name(ago)}-WA{100 + i:04d}.jpg")
-        w, h = R.choice([(1600, 1200), (1200, 1600), (1600, 900)])
+        w, h = R.choice([(1600, 1200), (1200, 1600)])
         save_jpeg(landscape(w, h, 2000 + i), f, 72)
         stamp(f, ago)
         n += 1
@@ -339,7 +343,7 @@ def main():
     for i in range(6):
         ago = R.randint(1, 20)
         f = path("wa_status", f"{R.getrandbits(64):016X}.jpg")
-        save_jpeg(landscape(1080, 1920, 7000 + i), f, 70)
+        save_jpeg(landscape(1080, 2340, 7000 + i), f, 70)
         stamp(f, ago)
         n += 1
 
