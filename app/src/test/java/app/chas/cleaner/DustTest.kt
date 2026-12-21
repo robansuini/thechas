@@ -212,4 +212,98 @@ class DustTest {
             assertTrue("round $round: ${back.size} of $n came back", back.isEmpty() || back.size == n)
         }
     }
+
+    /** A snap of a duplicate, made on day 1 while [kept] stays. */
+    private fun dupSnap(kept: File): Long {
+        val copy = file("Download/copy.jpg", "same")
+        Dust.Writer(listOf(vol()), day, "Duplicates", Now(day, day, 3)).use { w -> assertTrue(w.move(copy, 4, kept.path)) }
+        return day
+    }
+    private fun sweepOnDay(n: Int) = Dust.sweepOld(listOf(vol()), Now(n * day, n * day, 3)).first
+
+    @Test fun theLastGoodCopyIsNeverSweptAutomatically() {
+        val kept = file("DCIM/a\tb.jpg", "same")
+        val id = dupSnap(kept)
+        kept.writeText("diff")   // same size, other content
+        assertEquals(0, sweepOnDay(9))
+        kept.delete()
+        assertEquals(0, sweepOnDay(9))
+        // It can still come back, and the user can still sweep it.
+        assertEquals(1, Dust.restore(listOf(vol()), batch(id)) { }.size)
+        assertEquals("same", File(tmp.root, "Download/copy.jpg").readText())
+    }
+
+    @Test fun duplicatesWhoseKeptCopyIsStillThereAreSwept() {
+        dupSnap(file("DCIM/a\tb.jpg", "same"))
+        assertEquals(1, sweepOnDay(9))
+    }
+
+    private fun sweepManual(wall: Long, up: Long, boot: Int) =
+        Dust.sweepOld(listOf(vol()), Now(wall, up, boot, autoTime = false)).first
+
+    @Test fun aClockSetByHandSweepsLateButNeverEarly() {
+        val id = oldSnap(10 * day, 5 * day, 3)
+        // Rebooted, and the clock says a month has gone by: only the time since this boot is sure.
+        assertEquals(0, sweepManual(40 * day, day, 4))
+        assertEquals(0, sweepManual(40 * day, 4 * day, 4))
+        // Another boot: 4 sure days so far, plus these.
+        assertEquals(0, sweepManual(50 * day, 2 * day, 5))
+        assertEquals("old", batch(id).label.trim().take(3))
+        assertEquals(0, sweepManual(50 * day, 3 * day - 1, 5))
+        assertEquals(1, sweepManual(50 * day, 4 * day, 5))
+    }
+
+    @Test fun aSnapMadeUnderAClockSetByHandIsNotAgedByDate() {
+        val f = file("DCIM/x.jpg", "x")
+        Dust.Writer(listOf(vol()), day, "old", Now(day, day, 3, autoTime = false)).use { w -> assertTrue(w.move(f, 1)) }
+        assertEquals(0, Dust.sweepOld(listOf(vol()), Now(400 * day, day, 4)).first)
+    }
+
+    @Test fun withoutABootNumberAClockSetByHandNeverSweeps() {
+        val f = file("DCIM/x.jpg", "x")
+        Dust.Writer(listOf(vol()), day, "old", Now(day, day, 0, autoTime = false)).use { w -> assertTrue(w.move(f, 1)) }
+        assertEquals(0, sweepManual(400 * day, 400 * day, 0))
+    }
+
+    @Test fun aPartialUndoKeepsTheLabel() {
+        val a = file("A/a.txt", "a")
+        val b = file("B/b.txt", "b")
+        val id = snap(a, b)
+        File(tmp.root, "B").apply { delete(); writeText("a file where the folder was") }
+        assertEquals(1, Dust.restore(listOf(vol()), batch(id)) { }.size)
+        assertEquals("test label", batch(id).label)
+        assertEquals(1, batch(id).count)
+    }
+
+    @Test fun snapsOfThePreviousFolderJoinTheNewOne() {
+        val now = snap(file("DCIM/now.jpg", "now"))
+        // The same snap number in both folders, and one more only in the old one.
+        for (id in listOf(now, 77L)) {
+            val d = File(tmp.root, ".TheSnapDust/$id").apply { mkdirs() }
+            File(d, "0").writeText("old $id")
+            File(d, "manifest.tsv").writeText("0\t${vol()}/Old/$id.jpg\n")
+        }
+        File(tmp.root, ".TheSnapDust/.nomedia").createNewFile()
+        Dust.migrate(listOf(vol()))
+        val all = Dust.batches(listOf(vol()))
+        assertEquals(setOf(77L, now, now + 1), all.map { it.id }.toSet())
+        for (b in all) assertEquals(1, Dust.restore(listOf(vol()), b) { }.size)
+        assertEquals("old 77", File(tmp.root, "Old/77.jpg").readText())
+        assertEquals("old $now", File(tmp.root, "Old/$now.jpg").readText())
+        assertFalse(File(tmp.root, ".TheSnapDust").exists())
+    }
+
+    @Test fun aTamperedManifestCannotReachOutsideItsVolume() {
+        val outside = File(tmp.root.parentFile, "chas-outside-${System.nanoTime()}")
+        val secret = file("secret.txt", "s")
+        val d = File(tmp.root, "${Dust.DIR}/5").apply { mkdirs() }
+        for (n in 0..2) File(d, "$n").writeText("$n")
+        File(d, "manifest.tsv").writeText("#chas-manifest 2\n0\t${outside.path}\n1\t${vol()}/../${outside.name}\n" +
+            "../../secret.txt\t${vol()}/stolen.txt\n2\t${vol()}/ok.txt\n")
+        val back = Dust.restore(listOf(vol()), SnapBatch(5, "", 3, 3)) { }
+        assertEquals(listOf("${vol()}/ok.txt"), back.map { it.second })
+        assertFalse(outside.exists())
+        assertTrue(secret.exists())
+        assertEquals(2, batch(5).count)   // the rest stays in the dust
+    }
 }

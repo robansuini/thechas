@@ -1,12 +1,13 @@
 package app.chas.cleaner
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.RandomAccessFile
 
 class DuplicatesTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -41,20 +42,20 @@ class DuplicatesTest {
         assertEquals(0, DupFinder(idx).run()!!.groups)
     }
 
-    @Test fun survivorCheckKeepsACopyOnDisk() {
+    @Test fun aCopyAlwaysStaysOnDisk() {
         val same = "x".repeat(4096)
         val (idx, files) = index(same, same, same)
         val r = DupFinder(idx).run()!!
         val copies = intArrayOf(1, 2)
 
-        assertTrue(r.survivorCheck(idx, copies)(1))
+        assertEquals(0, r.survivors(idx, copies)(1))
         files[0].delete()   // the original vanished after the scan
-        assertFalse(r.survivorCheck(idx, copies)(1))
+        assertEquals(DupResult.MUST_STAY, r.survivors(idx, copies)(1))
         // Every copy chosen on purpose: respected.
-        assertTrue(r.survivorCheck(idx, intArrayOf(0, 1, 2))(1))
+        assertEquals(DupResult.ALL_CHOSEN, r.survivors(idx, intArrayOf(0, 1, 2))(1))
         // If one member was already snapped earlier and the user chooses every remaining copy: respected.
         idx.gone.set(0)
-        assertTrue(r.survivorCheck(idx, intArrayOf(1, 2))(1))
+        assertEquals(DupResult.ALL_CHOSEN, r.survivors(idx, intArrayOf(1, 2))(1))
     }
 
     @Test fun copyIsNotSnappedIfTheOriginalChangedSinceTheScan() {
@@ -62,7 +63,7 @@ class DuplicatesTest {
         val (idx, files) = index(same, same)
         val r = DupFinder(idx).run()!!
         files[0].writeText("y".repeat(4096))   // same size, other content: the copy is now the only good one
-        assertFalse(r.survivorCheck(idx, intArrayOf(1))(1))
+        assertEquals(DupResult.MUST_STAY, r.survivors(idx, intArrayOf(1))(1))
     }
 
     @Test fun copyIsNotSnappedIfItWasEditedSinceTheScan() {
@@ -70,9 +71,9 @@ class DuplicatesTest {
         val (idx, files) = index(same, same, same)
         val r = DupFinder(idx).run()!!
         files[1].writeText("edited")
-        val check = r.survivorCheck(idx, intArrayOf(1, 2))
-        assertFalse(check(1))
-        assertTrue(check(2))   // the untouched copy may still go
+        val check = r.survivors(idx, intArrayOf(1, 2))
+        assertEquals(DupResult.MUST_STAY, check(1))
+        assertEquals(0, check(2))   // the untouched copy may still go
     }
 
     @Test fun copiesInFoldersThatAppsPurgeAreNeverTheKeptOne() {
@@ -86,5 +87,38 @@ class DuplicatesTest {
             val (idx, _) = index(same, same, flags = intArrayOf(temporary, lasting))
             assertEquals(1, DupFinder(idx).run()!!.keeper(0))
         }
+    }
+
+    @Test fun theOldestWinsBetweenSentAndReceived() {
+        val same = "x".repeat(4096)
+        val received = F.WA or F.WA_IMAGES
+        val (idx, _) = index(same, same, flags = intArrayOf(received or F.WA_SENT, received))
+        assertEquals(0, DupFinder(idx).run()!!.keeper(0))
+    }
+
+    @Test fun aCancelledSearchHasNoResult() {
+        // Large (sparse) files, so that it is cancelled while it reads the last group.
+        val idx = FileIndex()
+        val d = idx.addDir(tmp.root.absolutePath, 0)
+        for (n in listOf("a", "b")) {
+            val f = File(tmp.root, n)
+            RandomAccessFile(f, "rw").use { it.setLength(1L shl 30) }
+            idx.add(d, n, f.length(), f.lastModified(), 0)
+        }
+        idx.seal()
+        val finder = DupFinder(idx)
+        Thread { Thread.sleep(100); finder.cancel() }.start()
+        assertNull(finder.run())
+    }
+
+    @Test fun snappingDuplicatesNotesTheCopyThatStays() {
+        val same = "x".repeat(4096)
+        val (idx, files) = index(same, same)
+        val r = DupFinder(idx).run()!!
+        val vol = tmp.root.absolutePath
+        val job = Snapper(idx, intArrayOf(1), listOf(vol), "Duplicates", null, r.survivors(idx, intArrayOf(1))).apply { run() }
+        assertEquals(1, job.ok)
+        val manifest = File(tmp.root, "${Dust.DIR}/${job.batchId}/manifest.tsv").readLines()
+        assertEquals("0\t${files[1].path}\t${files[0].path}", manifest[1])
     }
 }

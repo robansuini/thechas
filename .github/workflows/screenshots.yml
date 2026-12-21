@@ -43,11 +43,12 @@ jobs:
       - name: Make fake storage
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core >/dev/null
-          pip install --quiet pillow
+          pip install --quiet pillow==12.0.0
           python3 tools/screenshots/mock_storage.py "$RUNNER_TEMP/mock"
 
       - name: Take screenshots
-        uses: reactivecircus/android-emulator-runner@v2
+        id: shots
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d   # v2.38.0
         env:
           APK: ${{ runner.temp }}/TheChas.apk
           MOCK: ${{ runner.temp }}/mock
@@ -64,12 +65,23 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot ${{ matrix.skin }}
           script: mkdir -p shots && bash tools/screenshots/capture.sh
 
+      # The store images are only replaced by a complete new set; a failed run leaves its shots aside.
       - name: Commit the screenshots to this branch
         if: always()
+        env:
+          OK: ${{ steps.shots.outcome == 'success' }}
+          DEST: ${{ matrix.dest }}
+          FAILED: tools/screenshots/last-failure-${{ matrix.name }}
         run: |
-          if [ -f shots/failed.png ]; then DEST=tools/screenshots/last-failure-${{ matrix.name }}; else DEST=${{ matrix.dest }}; fi
-          rm -rf "$DEST" && mkdir -p "$DEST" && cp shots/* "$DEST"/ 2>/dev/null || true
+          if ! compgen -G "shots/*.png" > /dev/null; then echo "no screenshots were taken"; exit 0; fi
+          if [ "$OK" != true ] || [ -f shots/failed.png ]; then DEST=$FAILED; fi
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          cp shots/* "$DEST"/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A "$DEST"
-          git commit -m "Screenshots (${{ matrix.name }}) from run ${{ github.run_id }} [skip ci]" && { git pull --rebase -q origin shots; git push; } || echo "nothing to commit"
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -m "Screenshots (${{ matrix.name }}) from run ${{ github.run_id }}"
+          git pull --rebase -q origin shots
+          git push origin HEAD:shots
