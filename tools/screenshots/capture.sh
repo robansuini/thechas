@@ -12,6 +12,9 @@ adb root >/dev/null; sleep 3; adb wait-for-device
 adb push --sync "$MOCK/." /data/media/0/ >/dev/null
 adb shell 'chown -R media_rw:media_rw /data/media/0 && restorecon -R /data/media/0'
 adb shell du -sh /sdcard/ || true
+# Apps and system data a real phone would have (space only, outside shared storage)
+adb shell fallocate -l 40G /data/local/tmp/filler || true
+adb shell df -h /data || true
 
 adb install -r "$APK"
 adb shell appops set --uid app.chas.cleaner MANAGE_EXTERNAL_STORAGE allow

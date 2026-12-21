@@ -93,8 +93,8 @@ def landscape(w, h, seed):
         d.polygon(pts, fill=col)
     img = img.filter(ImageFilter.GaussianBlur(max(1, w // 900)))
     # sensor-like grain so JPEGs get camera-like sizes
-    noise = Image.effect_noise((w, h), r.uniform(14, 22)).convert("RGB")
-    return Image.blend(img, noise, 0.06)
+    noise = Image.effect_noise((w, h), 40).convert("RGB")
+    return Image.blend(img, noise, r.uniform(0.14, 0.18))
 
 
 def font(px):
@@ -209,7 +209,7 @@ def video(f, seconds, size, seed):
     subprocess.run([
         "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi",
         "-i", f"testsrc2=size={size}:rate=30,hue=h={hue}",
-        "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "6M", "-pix_fmt", "yuv420p", f,
+        "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "9M", "-pix_fmt", "yuv420p", f,
     ], check=True)
 
 
@@ -242,7 +242,7 @@ def main():
         ago = R.randint(3, 400)
         name = f"IMG_{date_name(ago)}_{R.randint(70000, 235959):06d}.jpg"
         f = path("camera", name)
-        save_jpeg(landscape(4000, 3000, 1000 + i), f, 90)
+        save_jpeg(landscape(4000, 3000, 1000 + i), f, 92)
         stamp(f, ago)
         camera.append((f, ago))
         n += 1
@@ -304,9 +304,15 @@ def main():
     for i in range(10):
         ago = R.randint(2, 400)
         f = path("wa_vid", f"VID-{date_name(ago)}-WA{i:04d}.mp4")
-        video(f, R.randint(6, 20), R.choice(["848x480", "640x360", "480x848"]), i)
+        video(f, R.randint(12, 40), R.choice(["848x480", "1280x720", "720x1280"]), i)
         stamp(f, ago)
         n += 1
+        if i % 3 == 0:  # the same video forwarded again in another chat
+            again = R.randint(1, ago)
+            g = path("wa_vid", f"VID-{date_name(again)}-WA{40 + i:04d}.mp4")
+            shutil.copyfile(f, g)
+            stamp(g, again)
+            n += 1
     for i in range(3):
         ago = R.randint(2, 400)
         f = path("wa_vid_sent", f"VID-{date_name(ago)}-WA{20 + i:04d}.mp4")

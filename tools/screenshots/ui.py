@@ -78,7 +78,7 @@ def scroll_to(text, tries=10, exact=False, below=300, above=1500):
         n = find(text, exact)
         if n and below < n["y"] < above:
             return
-        adb("shell", "input", "swipe", "540", "1450", "540", "850", "600")
+        adb("shell", "input", "swipe", "18", "1450", "18", "850", "600")  # page edge: no buttons there
         time.sleep(1.2)
     print("texts on screen:", [n["text"] for n in nodes() if n["text"]])
     sys.exit(f"could not scroll to {text}")
@@ -86,7 +86,7 @@ def scroll_to(text, tries=10, exact=False, below=300, above=1500):
 
 def top():
     for _ in range(4):
-        adb("shell", "input", "swipe", "540", "500", "540", "1700", "250")
+        adb("shell", "input", "swipe", "18", "500", "18", "1700", "250")
     time.sleep(1)
 
 
