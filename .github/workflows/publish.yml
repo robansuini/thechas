@@ -27,7 +27,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       NOTES: ${{ inputs.notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the last build of main passed
         run: |
