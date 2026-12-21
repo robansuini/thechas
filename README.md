@@ -26,7 +26,7 @@ want, and it does it in the open:
   smuggle in trackers through.
 - **Nothing is deleted behind your back.** Every snap is reversible until you choose to sweep
   the dust, and the app tells you exactly what it will remove.
-- **Tiny and fast.** About 140 KB, and it scans tens of thousands of files in seconds with very
+- **Tiny and fast.** Smaller than a single photo, and it scans tens of thousands of files in seconds with very
   little memory, because a cleaner shouldn't be heavy itself.
 - **Free software (GPLv3).** Anyone can read, check, build and improve the code. Anyone who
   distributes a modified version has to publish their source too, so nobody can quietly turn it
