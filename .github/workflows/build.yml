@@ -117,9 +117,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           name: TheChas-${{ github.run_number }}
+
+      - name: Write the release notes from the changelog
+        run: |
+          CODE=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' app/build.gradle.kts)
+          {
+            cat "fastlane/metadata/android/en-US/changelogs/$CODE.txt" || true
+            # shellcheck disable=SC2016   # the backticks are Markdown
+            printf '\n%s\n' 'Download `TheChas.apk` below (Android 11 or newer) and open it to update. Files already in the dust are kept.'
+          } > notes.md
 
       - name: Publish release
         # Third-party action pinned to a commit (v3.1.0).
@@ -127,6 +138,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: The Chas! ${{ github.ref_name }}
+          body_path: notes.md
           files: |
             TheChas.apk
             TheChas.aab
