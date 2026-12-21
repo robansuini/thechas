@@ -7,7 +7,7 @@ on:
     branches: [screenshots]
 
 permissions:
-  contents: read
+  contents: write   # to commit the screenshots back to this branch
 
 jobs:
   shots:
@@ -50,8 +50,12 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: mkdir -p shots && bash tools/screenshots/capture.sh
 
-      - uses: actions/upload-artifact@v4
+      - name: Commit the screenshots to this branch
         if: always()
-        with:
-          name: screenshots
-          path: shots/
+        run: |
+          if [ -f shots/failed.png ]; then DEST=tools/screenshots/last-failure; else DEST=fastlane/metadata/android/en-US/images/phoneScreenshots; fi
+          rm -rf "$DEST" && mkdir -p "$DEST" && cp shots/* "$DEST"/ 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A "$DEST"
+          git commit -m "Screenshots from run ${{ github.run_id }} [skip ci]" && git push || echo "nothing to commit"

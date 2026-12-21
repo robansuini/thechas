@@ -73,13 +73,14 @@ def hold(text, ms=2200):
     adb("shell", "input", "swipe", str(n["x"]), str(n["y"]), str(n["x"]), str(n["y"]), str(ms))
 
 
-def scroll_to(text, tries=8):
+def scroll_to(text, tries=10, exact=False, below=300, above=1500):
     for _ in range(tries):
-        n = find(text)
-        if n and 300 < n["y"] < 1500:
+        n = find(text, exact)
+        if n and below < n["y"] < above:
             return
-        adb("shell", "input", "swipe", "540", "1450", "540", "750", "500")
-        time.sleep(1)
+        adb("shell", "input", "swipe", "540", "1450", "540", "850", "600")
+        time.sleep(1.2)
+    print("texts on screen:", [n["text"] for n in nodes() if n["text"]])
     sys.exit(f"could not scroll to {text}")
 
 
@@ -111,7 +112,7 @@ if __name__ == "__main__":
     time.sleep(2)
     shot("1_home")
 
-    scroll_to("Images received")
+    scroll_to("WhatsApp", exact=True, below=150, above=700)
     shot("2_whatsapp")
     top()
 
