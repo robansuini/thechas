@@ -13,8 +13,8 @@ android {
         targetSdk = 36
         // Fixed here so anyone (F-Droid included) builds the same version from a tag.
         // To release: bump both, commit, then push a tag named v<versionName>.
-        versionCode = 210
-        versionName = "2.1.0"
+        versionCode = 211
+        versionName = "2.1.1"
     }
 
     // Official releases are signed in GitHub Actions with a key stored in the repository's
