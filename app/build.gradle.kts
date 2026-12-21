@@ -60,6 +60,6 @@ android {
 }
 
 dependencies {
-    // Unit tests only: nothing here goes into the APK, which has no runtime dependencies.
+    // Unit tests only: nothing here goes into the APK, which only carries Kotlin's standard library.
     testImplementation("junit:junit:4.13.2")
 }

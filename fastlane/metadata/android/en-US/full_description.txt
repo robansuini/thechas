@@ -5,18 +5,18 @@
 <li><b>Duplicates.</b> Exact copies go, the original stays: the camera photo, not the WhatsApp or Downloads copy.</li>
 <li><b>Probable memes.</b> A quick guess for received WhatsApp images, plus stickers and GIFs. You review them before anything goes.</li>
 <li><b>WhatsApp media by type.</b> Images and videos received or sent, voice notes, documents, statuses and more.</li>
-<li><b>System trash.</b> Empties Android's trash in one tap, without listing every file first.</li>
+<li><b>System trash.</b> Empties Android's trash in one hold, without listing every file first.</li>
 <li><b>Screenshots, downloads, APKs and big files.</b> Sort any list by size, date, name or type.</li>
 </ul>
 
 <p><b>Nothing goes behind your back</b></p>
-<p>Every snap turns files into dust first. A reverse snap brings them back for 7 days, and the dust is swept after that.</p>
+<p>Every snap turns files into dust first. A reverse snap brings them back for at least 7 days. Older dust is swept when you open the app, or whenever you choose.</p>
 
 <p><b>Light, private and open</b></p>
 <ul>
 <li>Smaller than a single photo, and it never runs in the background.</li>
 <li>No Internet permission, so it can't send anything off your phone. No ads, no trackers, no account.</li>
-<li>No third-party libraries. Free software under the GPLv3 or later.</li>
+<li>No third-party libraries beyond Kotlin's own. Free software under the GPLv3 or later.</li>
 </ul>
 
 <p>The only permission is All files access, which Android requires for an app to see and remove files in shared storage such as WhatsApp media.</p>

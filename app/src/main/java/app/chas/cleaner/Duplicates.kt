@@ -17,26 +17,30 @@ class DupResult(
     fun keeper(g: Int) = order[starts[g]]
 
     /**
-     * Guard for a snap of [ids], checked on the snapping thread right before each move:
+     * Guard for a snap of [ids], asked on the snapping thread right before each move:
      * a duplicate may only go if some copy of its group that is not being snapped is still on
      * disk, and neither of them changed since they were compared (else they may no longer be
-     * copies). If the user chose every copy of a group (they were warned), that is respected.
+     * copies). Returns that surviving copy, or [MUST_STAY]. If the user chose every copy of a
+     * group (they were warned), that is respected: [ALL_CHOSEN].
      */
-    fun survivorCheck(idx: FileIndex, ids: IntArray): (Int) -> Boolean {
+    fun survivors(idx: FileIndex, ids: IntArray): (Int) -> Int {
         val sel = BitSet(idx.count)
         for (i in ids) sel.set(i)
-        val survivors = HashMap<Int, Int>()   // group → a good copy that stays, or one of these:
-        val allChosen = -1
-        val noneLeft = -2
+        val byGroup = HashMap<Int, Int>()
         return check@{ i ->
             val g = if (i < groupOf.size) groupOf[i] else -1
-            if (g < 0) return@check true
-            val survivor = survivors.getOrPut(g) {
+            if (g < 0) return@check ALL_CHOSEN
+            val survivor = byGroup.getOrPut(g) {
                 val staying = (starts[g] until starts[g + 1]).map { order[it] }.filter { !sel.get(it) && idx.alive(it) }
-                if (staying.isEmpty()) allChosen else staying.firstOrNull { idx.unchanged(it) } ?: noneLeft
+                if (staying.isEmpty()) ALL_CHOSEN else staying.firstOrNull { idx.unchanged(it) } ?: MUST_STAY
             }
-            survivor == allChosen || survivor != noneLeft && idx.unchanged(i)
+            if (survivor >= 0 && !idx.unchanged(i)) MUST_STAY else survivor
         }
+    }
+
+    companion object {
+        const val ALL_CHOSEN = -1
+        const val MUST_STAY = -2
     }
 }
 
@@ -117,7 +121,7 @@ class DupFinder(private val idx: FileIndex) : Job {
     }
 
     /**
-     * Which copy to keep: the camera one, then the one not from WhatsApp, then the oldest.
+     * Which copy to keep: the camera one, then the one not from WhatsApp or Downloads, then the oldest.
      * Never one that its app deletes by itself (viewed statuses, Telegram's own folder), unless all are.
      */
     private fun score(i: Int): Long {
@@ -127,7 +131,6 @@ class DupFinder(private val idx: FileIndex) : Job {
         if (!temporary) s += 16
         if (f and F.CAMERA != 0) s += 8
         if (f and F.WA == 0) s += 4
-        if (f and F.WA_SENT == 0) s += 2
         if (f and F.DOWNLOAD == 0) s += 1
         // on equal score, the oldest wins
         return (s shl 44) + ((1L shl 43) - (idx.mtimes[i] / 1000).coerceIn(0, (1L shl 43) - 1))
@@ -172,6 +175,9 @@ class DupFinder(private val idx: FileIndex) : Job {
             if (idx.sizes[g[0]] <= 64 * 1024) finalGroups.add(g)
             else finalGroups.addAll(groupBy(g) { full(idx.path(it), idx.sizes[it]) })
         }
+
+        // Cancelled during the last group: the result would lack it, and look complete.
+        if (cancelled) return null
 
         // Result: sorted by wasted space
         finalGroups.sortByDescending { idx.sizes[it[0]] * (it.size - 1) }

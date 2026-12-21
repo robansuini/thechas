@@ -5,6 +5,7 @@
     <string name="perm_title">One permission to see your files</string>
     <string name="perm_body">Android needs \"All files access\" so The Chas! can find duplicates, memes and WhatsApp media.\n\nEverything happens on your phone. The app has no Internet permission, so nothing ever leaves the device.</string>
     <string name="perm_button">Grant access</string>
+    <string name="perm_by_hand">Open Settings, search for \"All files access\" and allow it for The Chas!</string>
 
     <string name="scan">Scan my phone</string>
     <string name="rescan">Scan again</string>
@@ -37,13 +38,20 @@
     <string name="sec_more">Other files</string>
 
     <string name="card_dups">Duplicates</string>
-    <string name="card_dups_sub">%1$s extra copies · %2$s</string>
+    <plurals name="card_dups_sub">
+        <item quantity="one">%1$s extra copy · %2$s</item>
+        <item quantity="other">%1$s extra copies · %2$s</item>
+    </plurals>
     <string name="card_dups_none">No duplicates found</string>
-    <string name="card_dups_hold">Hold to snap %1$s copies · %2$s</string>
+    <string name="card_dups_none_old">No extra copies that old</string>
+    <plurals name="card_dups_hold">
+        <item quantity="one">Hold to snap %1$s copy · %2$s</item>
+        <item quantity="other">Hold to snap %1$s copies · %2$s</item>
+    </plurals>
     <string name="card_dups_rule">One original per group stays: the camera copy first, then the one not from WhatsApp or Downloads, then the oldest.</string>
     <string name="card_memes">Probable memes</string>
     <string name="card_systrash">System trash</string>
-    <string name="card_systrash_sub">Left behind by Files by Google and gallery apps</string>
+    <string name="card_systrash_sub">Left behind by Files by Google and gallery apps. Emptying it deletes them for good.</string>
     <string name="card_systrash_hold">Hold to empty · %1$s</string>
     <string name="analyzing">analyzing…</string>
     <string name="review">Review</string>
@@ -68,33 +76,54 @@
     <string name="cat_telegram">Telegram</string>
     <string name="cat_thumbs">Thumbnail caches</string>
 
-    <string name="dust_summary">%1$s files · %2$s in dust</string>
-    <string name="dust_empty">No dust yet. Snapped files wait here for %1$d days, so you can always bring them back.</string>
-    <string name="dust_auto">Dust is swept automatically after %1$d days.</string>
+    <plurals name="dust_summary">
+        <item quantity="one">%1$s file · %2$s in dust</item>
+        <item quantity="other">%1$s files · %2$s in dust</item>
+    </plurals>
+    <string name="dust_empty">No dust yet. Snapped files wait here for at least %1$d days, so you can bring them back.</string>
+    <string name="dust_auto">Dust older than %1$d days is swept when you open the app.</string>
     <string name="dust_history">Snap history</string>
     <string name="dust_sweep_hold">Hold to sweep all dust · frees %1$s</string>
     <string name="dust_swept">Dust swept: %1$s freed</string>
     <string name="dust_auto_swept">Old dust swept: %1$s freed</string>
     <string name="dust_title">Dust</string>
     <string name="bring_back">Bring back</string>
-    <string name="batch_line">%1$s files · %2$s</string>
+    <plurals name="batch_line">
+        <item quantity="one">%1$s file · %2$s</item>
+        <item quantity="other">%1$s files · %2$s</item>
+    </plurals>
 
     <string name="reverse_snap">Reverse snap</string>
-    <string name="reverse_sub">%1$s files · %2$s · %3$s</string>
-    <string name="reversed">Reverse snap: %1$s files are back</string>
+    <plurals name="reverse_sub">
+        <item quantity="one">%1$s file · %2$s · %3$s</item>
+        <item quantity="other">%1$s files · %2$s · %3$s</item>
+    </plurals>
+    <plurals name="reversed">
+        <item quantity="one">Reverse snap: %1$s file is back</item>
+        <item quantity="other">Reverse snap: %1$s files are back</item>
+    </plurals>
     <string name="not_restored">%1$s could not be brought back</string>
-    <string name="reversed_rescan">Some files came back with a new name. Scan again to see them in the lists.</string>
+    <string name="reversed_renamed">Some have a new name, because theirs was taken or isn\'t allowed.</string>
+    <string name="reversed_rescan">Scan again to see the files that came back in the lists.</string>
 
     <string name="snap_hold">Hold to snap · %1$s · %2$s</string>
     <string name="snap_hold_none">Select files to snap</string>
-    <string name="hold_hint">Keep your finger down to snap</string>
-    <string name="snap_done">%1$s files turned to dust · %2$s</string>
+    <string name="hold_hint">Keep holding to snap. You can undo it.</string>
+    <string name="hold_hint_permanent">Keep holding to delete these files for good</string>
+    <string name="covered">Another app is showing over this one. Close it and try again.</string>
+    <plurals name="snap_done">
+        <item quantity="one">%1$s file turned to dust · %2$s</item>
+        <item quantity="other">%1$s files turned to dust · %2$s</item>
+    </plurals>
     <string name="not_moved">%1$s could not be moved</string>
     <string name="undo">Undo</string>
 
     <string name="sel_info">%1$s of %2$s selected · %3$s</string>
     <string name="sel_all">All</string>
     <string name="sel_none">None</string>
+    <string name="selected">Selected</string>
+    <string name="not_selected">Not selected</string>
+    <string name="back">Back</string>
     <string name="sort_size">Biggest first</string>
     <string name="sort_date">Oldest first</string>
     <string name="sort_small">Smallest first</string>
@@ -107,7 +136,10 @@
     <string name="tip_default">Tap to select · long-press to preview</string>
     <string name="group_original">Group %1$d · original</string>
     <string name="group_copy">Group %1$d · copy</string>
-    <string name="warn_full_groups">Careful: in %1$s groups every copy is selected.</string>
+    <plurals name="warn_full_groups">
+        <item quantity="one">Careful: in %1$s group every copy is selected.</item>
+        <item quantity="other">Careful: in %1$s groups every copy is selected.</item>
+    </plurals>
 
     <string name="play">Play</string>
     <string name="stop">Stop</string>

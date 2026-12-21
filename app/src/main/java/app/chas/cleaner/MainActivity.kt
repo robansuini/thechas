@@ -7,22 +7,22 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
-import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.StatFs
 import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.text.format.DateUtils
-import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -40,7 +40,6 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.File
 import java.lang.ref.WeakReference
 import java.text.NumberFormat
 import java.util.BitSet
@@ -67,6 +66,7 @@ class MainActivity : Activity() {
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         val AGE_DAYS = intArrayOf(0, 30, 90, 180, 365)
         val AGE_LABELS = intArrayOf(R.string.age_all, R.string.age_1m, R.string.age_3m, R.string.age_6m, R.string.age_1y)
+        const val SWEEP_EVERY = 3_600_000L
         const val SOURCE_URL = "https://github.com/robansuini/thechas"
         /** Main-thread handler no activity owns: job results survive the activity being recreated. */
         val UI = Handler(Looper.getMainLooper())
@@ -85,6 +85,9 @@ class MainActivity : Activity() {
 
     private var screen = HOME
     private var ageIdx = 0
+    private var ageScroll: HorizontalScrollView? = null
+    /** When the automatic sweep last ran here, by [SystemClock.elapsedRealtime]. */
+    private var sweptAt = 0L
     private var progressTv: TextView? = null
     private var dust: DustView? = null
     private var loadingBatches = false
@@ -98,6 +101,8 @@ class MainActivity : Activity() {
     private var listIndex: FileIndex? = null
     private var listIds = IntArray(0)
     private var dupMode = false
+    /** The age filter of the duplicates list: files from then on aren't offered. */
+    private var dupCutoff = Long.MAX_VALUE
     private var gridMode = false
     private var memesMode = false
     private var sortMode = SORT_SIZE_DESC
@@ -122,10 +127,17 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
         window.insetsController?.setSystemBarsAppearance(0,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-        // Sweep old dust automatically, in the background
+    }
+
+    /** Sweeps old dust in the background, when the app is opened or comes back after a while. */
+    private fun autoSweep() {
+        val t = SystemClock.elapsedRealtime()
+        if (sweptAt != 0L && t - sweptAt < SWEEP_EVERY) return
+        sweptAt = t
         val vols = volumes()
         val now = now()
         Thread {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             try { Dust.migrate(vols) } catch (e: Exception) { }
             val (n, b) = try { Dust.sweepOld(vols, now) } catch (e: Exception) { 0 to 0L }
             onMain {
@@ -157,7 +169,9 @@ class MainActivity : Activity() {
         super.onResume()
         // Android can stack two of these: jobs report to the one on screen, also after the other closes.
         Store.ui = WeakReference(this)
-        if (!Environment.isExternalStorageManager()) showPermission()
+        val allowed = Environment.isExternalStorageManager()
+        if (allowed) autoSweep()
+        if (!allowed) showPermission()
         else if (screen == PERM || screen == HOME) showHome()
         else if (screen == LIST) {
             if (listIndex !== Store.index) showHome() else if (dropGoneRows()) showList()
@@ -200,6 +214,8 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun dpf(v: Float) = v * resources.displayMetrics.density
     private fun str(id: Int, vararg a: Any): String = getString(id, *a)
+    /** A text about [n] things, which comes first in it. */
+    private fun many(id: Int, n: Int, vararg a: Any): String = resources.getQuantityString(id, n, nf.format(n), *a)
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
     private fun cs(n: Int, b: Long) = str(R.string.items, nf.format(n), Fmt.size(b))
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
@@ -223,14 +239,14 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private fun pill(s: String, bg: Int, fg: Int = Pal.TEXT, onClick: () -> Unit) = tv(s, 14f, fg, true).apply {
+    private fun pill(s: String, bg: Int, fg: Int = if (bg == Pal.VIOLET) Pal.BG0 else Pal.TEXT, onClick: () -> Unit) = tv(s, 14f, fg, true).apply {
         gravity = Gravity.CENTER
         setPadding(dp(16), dp(10), dp(16), dp(10))
         background = ripple(rounded(bg, dpf(999f)))
         setOnClickListener { onClick() }
     }
 
-    private fun primary(s: String, onClick: () -> Unit) = tv(s, 17f, Pal.TEXT, true).apply {
+    private fun primary(s: String, onClick: () -> Unit) = tv(s, 17f, Pal.BG0, true).apply {
         gravity = Gravity.CENTER
         setPadding(dp(20), dp(17), dp(20), dp(17))
         background = ripple(brandGradient(dpf(999f)))
@@ -248,11 +264,14 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun hold(label: String, color: Int, onDone: () -> Unit) = HoldButton(this, Pal.CARD2, color).apply {
-        this.label = label
-        onComplete = onDone
-        onShortTap = { toast(str(R.string.hold_hint)) }
-    }
+    /** [permanent]: what it does can't be undone. */
+    private fun hold(label: String, color: Int, permanent: Boolean = false, onDone: () -> Unit) =
+        HoldButton(this, Pal.CARD2, color, permanent).apply {
+            this.label = label
+            onComplete = onDone
+            onShortTap = { toast(str(if (permanent) R.string.hold_hint_permanent else R.string.hold_hint)) }
+            onCovered = { toast(str(R.string.covered)) }
+        }
 
     /**
      * Switches screens. The dust layer (in [root], over the whole window) stays if a snap is
@@ -278,7 +297,8 @@ class MainActivity : Activity() {
     }
 
     private fun now() = Now(System.currentTimeMillis(), SystemClock.elapsedRealtime(),
-        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0))
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0),
+        Settings.Global.getInt(contentResolver, Settings.Global.AUTO_TIME, 0) == 1)
 
     private fun volumes(): List<String> {
         val sm = getSystemService(StorageManager::class.java)
@@ -323,6 +343,7 @@ class MainActivity : Activity() {
         if (Store.job != null) { toast(str(R.string.busy)); return }
         Store.job = job
         if (fx != FX_NONE) {
+            dust?.let { root.removeView(it) }   // one that is still fading
             val dv = DustView(this, fx == FX_REVERSE)
             dv.message = job.status(resources)
             dust = dv
@@ -425,12 +446,12 @@ class MainActivity : Activity() {
 
     /**
      * Snaps the files at positions [ids] of [idx], which must still be the current scan.
-     * [mayMove]: see [Snapper]; for duplicates, it keeps one copy of each group on disk.
+     * [survivor]: see [Snapper]; for duplicates, it keeps one copy of each group on disk.
      */
-    private fun snap(idx: FileIndex, ids: IntArray, label: String, mayMove: ((Int) -> Boolean)? = null) {
+    private fun snap(idx: FileIndex, ids: IntArray, label: String, survivor: ((Int) -> Int)? = null) {
         if (ids.isEmpty()) return
         if (idx !== Store.index) { toast(str(R.string.list_outdated)); showHome(); return }
-        val job = Snapper(idx, ids, volumes(), label, now(), mayMove)
+        val job = Snapper(idx, ids, volumes(), label, now(), survivor)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.moved) idx.gone.set(i)
             if (job.ok > 0) Store.sessionSnaps[job.batchId] = job.moved.toIntArray()
@@ -438,7 +459,7 @@ class MainActivity : Activity() {
             scanMedia(job.removedPaths)
             if (screen == LIST) dropGoneRows()
             refresh()
-            var msg = str(R.string.snap_done, nf.format(job.ok), Fmt.size(job.bytes))
+            var msg = many(R.plurals.snap_done, job.ok, Fmt.size(job.bytes))
             if (job.failed > 0) msg += "\n" + str(R.string.not_moved, nf.format(job.failed))
             if (job.ok > 0) showSnack(msg) {
                 reverse(SnapBatch(job.batchId, label, job.ok, job.bytes))
@@ -461,28 +482,28 @@ class MainActivity : Activity() {
     private fun reverse(batch: SnapBatch) {
         val job = Reverser(volumes(), batch)
         runJob(job, FX_REVERSE, { job.run() }) { pairs ->
+            dropSnack()   // its undo may be for this snap
             val back = pairs ?: emptyList()
             val idx = Store.index
             val ids = Store.sessionSnaps.remove(batch.id)
-            var renamed = false
-            if (idx != null && ids != null) {
-                val byPath = HashMap<String, Int>(ids.size * 2)
-                for (i in ids) byPath[idx.path(i)] = i
-                for ((orig, dst) in back) {
-                    val i = byPath[orig]
-                    if (i != null && orig == dst) idx.gone.clear(i) else renamed = true
+            var unlisted = false   // back, but the lists of this scan don't have them
+            if (idx != null) {
+                val byPath = HashMap<String, Int>()
+                for (i in ids ?: IntArray(0)) byPath[idx.path(i)] = i
+                for ((_, dst) in back) {
+                    val i = byPath[dst]
+                    if (i != null) idx.gone.clear(i) else unlisted = true
                 }
-            } else if (back.isNotEmpty() && idx != null) {
-                Store.restoredNeedsRescan = true
             }
-            if (renamed) Store.restoredNeedsRescan = true
+            if (unlisted) Store.restoredNeedsRescan = true
             scanMedia(back.map { it.second })
             dustChanged()
             if (screen == LIST) showHome() else refresh()
             val missing = batch.count - back.size
-            toast(str(R.string.reversed, nf.format(back.size)) +
+            toast(many(R.plurals.reversed, back.size) +
                 (if (missing > 0) "\n" + str(R.string.not_restored, nf.format(missing)) else "") +
-                if (Store.restoredNeedsRescan) "\n" + str(R.string.reversed_rescan) else "")
+                (if (back.any { it.first != it.second }) "\n" + str(R.string.reversed_renamed) else "") +
+                if (unlisted) "\n" + str(R.string.reversed_rescan) else "")
             loadBatches()
         }
     }
@@ -492,6 +513,7 @@ class MainActivity : Activity() {
         if (list.isEmpty()) return
         val job = Sweeper(volumes(), list)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
+            dropSnack()
             dustChanged()
             Store.sessionSnaps.clear()
             toast(str(R.string.dust_swept, Fmt.size(job.bytes)))
@@ -500,9 +522,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun emptySysTrash() {
+    private fun emptySysTrash(cutoff: Long) {
         val idx = Store.index ?: return
-        val job = SysTrashEmptier(idx)
+        val job = SysTrashEmptier(idx, cutoff)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.removed) idx.gone.set(i)
             scanMedia(job.removedPaths)
@@ -514,16 +536,21 @@ class MainActivity : Activity() {
     /** Above the snap button on lists, and above the reverse snap bar on home. */
     private fun snackParams() = FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
         val bottom = when {
-            screen == LIST -> 84
-            screen == HOME && !Store.batches.isNullOrEmpty() -> 100
-            else -> 16
+            screen == LIST -> maxOf(dp(84), (snapBtn?.height ?: 0) + dp(28))
+            screen == HOME && !Store.batches.isNullOrEmpty() -> dp(100)
+            else -> dp(16)
         }
-        setMargins(dp(12), 0, dp(12), dp(bottom))
+        setMargins(dp(12), 0, dp(12), bottom)
+    }
+
+    private fun dropSnack() {
+        snack?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        snack = null
     }
 
     /** Bottom notice with undo, which hides itself. It survives screen refreshes while showing. */
     private fun showSnack(msg: String, onUndo: () -> Unit) {
-        snack?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        dropSnack()
         val bar = hbox().apply {
             background = rounded(Pal.CARD2, dpf(18f), Pal.STROKE, dp(1))
             setPadding(dp(16), dp(12), dp(10), dp(12))
@@ -560,7 +587,8 @@ class MainActivity : Activity() {
             try {
                 startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
             } catch (e: Exception) {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                try { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                catch (e: Exception) { toast(str(R.string.perm_by_hand)) }
             }
         }, lp(MATCH, WRAP))
         setScreen(ScrollView(this).apply { addView(root) })
@@ -570,6 +598,7 @@ class MainActivity : Activity() {
 
     private fun showHome() {
         val keepY = homeScroll?.scrollY ?: 0
+        val keepAgeX = ageScroll?.scrollX ?: 0
         screen = HOME
         adapter = null
         val idx = Store.index
@@ -600,14 +629,17 @@ class MainActivity : Activity() {
                 "%.1f".format(Store.scanMillis / 1000.0)), 12f, Pal.MUTED).apply { setPadding(dp(6), 0, dp(6), 0) })
             if (Store.restoredNeedsRescan) col.addView(tv(str(R.string.reversed_rescan), 13f, Pal.DUST).apply { setPadding(dp(6), dp(6), dp(6), 0) })
 
-            col.addView(ageChips(), lpm(MATCH, WRAP, t = dp(14)))
+            val ages = ageChips()
+            ageScroll = ages
+            keepScroll(ages, keepAgeX, 0)
+            col.addView(ages, lpm(MATCH, WRAP, t = dp(14)))
             val cutoff = Categories.cutoff(AGE_DAYS[ageIdx])
 
             section(col, str(R.string.sec_quick))
-            col.addView(dupsCard(idx, job), lpm(MATCH, WRAP, b = dp(10)))
+            col.addView(dupsCard(idx, job, cutoff), lpm(MATCH, WRAP, b = dp(10)))
             col.addView(memesCard(idx, job, cutoff), lpm(MATCH, WRAP, b = dp(10)))
-            val sys = SysTrashEmptier.stats(idx)
-            if (sys.first > 0) col.addView(sysTrashCard(sys), lpm(MATCH, WRAP, b = dp(10)))
+            val sys = SysTrashEmptier.stats(idx, cutoff)
+            if (sys.first > 0) col.addView(sysTrashCard(sys, cutoff), lpm(MATCH, WRAP, b = dp(10)))
 
             val st = Categories.stats(idx, cutoff)
             for ((group, label) in listOf(Categories.G_WA to R.string.sec_whatsapp, Categories.G_GEN to R.string.sec_more)) {
@@ -648,16 +680,20 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this).apply { addView(col); isVerticalScrollBarEnabled = false }
         homeScroll = scroll
-        // Refreshes keep the scroll position (it can only be set once the content is laid out).
-        if (keepY > 0) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
-                v.removeOnLayoutChangeListener(this)
-                v.scrollTo(0, keepY)
-            }
-        })
+        keepScroll(scroll, 0, keepY)
         setScreen(scroll)
         reverseBar()
         if (Store.batches == null) loadBatches()
+    }
+
+    /** Refreshes keep the scroll position (it can only be set once the content is laid out). */
+    private fun keepScroll(scroll: View, x: Int, y: Int) {
+        if (x > 0 || y > 0) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                v.scrollTo(x, y)
+            }
+        })
     }
 
     private fun storageCard(idx: FileIndex?): View {
@@ -671,8 +707,8 @@ class MainActivity : Activity() {
         val used = (total - avail).coerceAtLeast(0L)
         var freeable = 0L
         if (idx != null) {
-            for (i in dupCopies()) freeable += idx.sizes[i]
-            freeable += SysTrashEmptier.stats(idx).second
+            for (i in dupCopies(Long.MAX_VALUE)) freeable += idx.sizes[i]
+            freeable += SysTrashEmptier.stats(idx, Long.MAX_VALUE).second
         }
         freeable += Store.batches?.sumOf { it.bytes } ?: 0L
         freeable = freeable.coerceAtMost(used)
@@ -692,13 +728,13 @@ class MainActivity : Activity() {
         return c
     }
 
-    private fun ageChips(): View {
+    private fun ageChips(): HorizontalScrollView {
         val row = hbox()
         AGE_LABELS.forEachIndexed { k, res ->
             val on = k == ageIdx
-            row.addView(pill(str(res), if (on) Pal.VIOLET else Pal.CARD, if (on) Pal.TEXT else Pal.MUTED) {
+            row.addView(pill(str(res), if (on) Pal.VIOLET else Pal.CARD, if (on) Pal.BG0 else Pal.MUTED) {
                 if (ageIdx != k) { ageIdx = k; showHome() }
-            }.apply { textSize = 13f; setPadding(dp(14), dp(8), dp(14), dp(8)) },
+            }.apply { isSelected = on; textSize = 13f; setPadding(dp(14), dp(8), dp(14), dp(8)) },
                 lp(WRAP, WRAP).apply { marginEnd = dp(8) })
         }
         return HorizontalScrollView(this).apply {
@@ -718,24 +754,25 @@ class MainActivity : Activity() {
         c.addView(h)
     }
 
-    private fun dupsCard(idx: FileIndex, job: Job?): View {
+    private fun dupsCard(idx: FileIndex, job: Job?, cutoff: Long): View {
         val c = card()
         val d = Store.dups
         if (d == null) {
             quickHead(c, "👯", str(R.string.card_dups), if (job is DupFinder || job is Scanner) str(R.string.analyzing) else "–", null)
             return c
         }
-        val ids = dupCopies()
+        val ids = dupCopies(cutoff)
         var b = 0L
         for (i in ids) b += idx.sizes[i]
         if (ids.isEmpty()) {
-            quickHead(c, "👯", str(R.string.card_dups), str(R.string.card_dups_none), null)
+            val none = if (dupCopies(Long.MAX_VALUE).isEmpty()) R.string.card_dups_none else R.string.card_dups_none_old
+            quickHead(c, "👯", str(R.string.card_dups), str(none), null)
             return c
         }
-        quickHead(c, "👯", str(R.string.card_dups), str(R.string.card_dups_sub, nf.format(ids.size), Fmt.size(b))) { openDups() }
-        c.addView(hold(str(R.string.card_dups_hold, nf.format(ids.size), Fmt.size(b)), Pal.EMBER) {
-            val fresh = dupCopies()
-            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(idx, fresh, str(R.string.card_dups), d.survivorCheck(idx, fresh))
+        quickHead(c, "👯", str(R.string.card_dups), many(R.plurals.card_dups_sub, ids.size, Fmt.size(b))) { openDups(cutoff) }
+        c.addView(hold(many(R.plurals.card_dups_hold, ids.size, Fmt.size(b)), Pal.EMBER) {
+            val fresh = dupCopies(cutoff)
+            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(idx, fresh, str(R.string.card_dups), d.survivors(idx, fresh))
         }, lpm(MATCH, WRAP, t = dp(12)))
         c.addView(tv(str(R.string.card_dups_rule), 12f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(8)))
         return c
@@ -757,10 +794,10 @@ class MainActivity : Activity() {
         return c
     }
 
-    private fun sysTrashCard(sys: Pair<Int, Long>): View {
+    private fun sysTrashCard(sys: Pair<Int, Long>, cutoff: Long): View {
         val c = card()
         quickHead(c, "🗑️", str(R.string.card_systrash), str(R.string.card_systrash_sub), null)
-        c.addView(hold(str(R.string.card_systrash_hold, cs(sys.first, sys.second)), Pal.DANGER) { emptySysTrash() },
+        c.addView(hold(str(R.string.card_systrash_hold, cs(sys.first, sys.second)), Pal.DANGER, permanent = true) { emptySysTrash(cutoff) },
             lpm(MATCH, WRAP, t = dp(12)))
         return c
     }
@@ -804,9 +841,9 @@ class MainActivity : Activity() {
         }
         val n = list.sumOf { it.count }
         val b = list.sumOf { it.bytes }
-        quickHead(c, "✨", str(R.string.dust_title), str(R.string.dust_summary, nf.format(n), Fmt.size(b))) { showDust() }
+        quickHead(c, "✨", str(R.string.dust_title), many(R.plurals.dust_summary, n, Fmt.size(b))) { showDust() }
         c.addView(tv(str(R.string.dust_auto, Dust.KEEP_DAYS), 12f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(8)))
-        c.addView(hold(str(R.string.dust_sweep_hold, Fmt.size(b)), Pal.EMBER) { sweepAll() }, lpm(MATCH, WRAP, t = dp(12)))
+        c.addView(hold(str(R.string.dust_sweep_hold, Fmt.size(b)), Pal.EMBER, permanent = true) { sweepAll() }, lpm(MATCH, WRAP, t = dp(12)))
         return c
     }
 
@@ -823,7 +860,7 @@ class MainActivity : Activity() {
         val t = vbox()
         t.addView(tv(str(R.string.reverse_snap), 15f, bold = true))
         val ago = DateUtils.getRelativeTimeSpanString(last.id, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        t.addView(tv(str(R.string.reverse_sub, nf.format(last.count), Fmt.size(last.bytes), ago), 12f, Pal.MUTED).apply {
+        t.addView(tv(many(R.plurals.reverse_sub, last.count, Fmt.size(last.bytes), ago), 12f, Pal.MUTED).apply {
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
         bar.addView(t, lp(0, WRAP, 1f))
@@ -844,7 +881,7 @@ class MainActivity : Activity() {
         } else if (list.isEmpty()) {
             col.addView(tv(str(R.string.dust_empty, Dust.KEEP_DAYS), 14f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(12)))
         } else {
-            col.addView(hold(str(R.string.dust_sweep_hold, Fmt.size(list.sumOf { it.bytes })), Pal.EMBER) { sweepAll() },
+            col.addView(hold(str(R.string.dust_sweep_hold, Fmt.size(list.sumOf { it.bytes })), Pal.EMBER, permanent = true) { sweepAll() },
                 lpm(MATCH, WRAP, t = dp(8), b = dp(6)))
             col.addView(tv(str(R.string.dust_auto, Dust.KEEP_DAYS), 12f, Pal.MUTED).apply { setPadding(dp(4), 0, 0, dp(8)) })
             for (b in list) {
@@ -857,7 +894,7 @@ class MainActivity : Activity() {
                 }
                 t.addView(tv(title, 15f, bold = true))
                 val whenTxt = " · " + DateUtils.getRelativeTimeSpanString(b.id, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-                t.addView(tv(str(R.string.batch_line, nf.format(b.count), Fmt.size(b.bytes)) + whenTxt, 12f, Pal.MUTED))
+                t.addView(tv(many(R.plurals.batch_line, b.count, Fmt.size(b.bytes)) + whenTxt, 12f, Pal.MUTED))
                 h.addView(t, lp(0, WRAP, 1f))
                 h.addView(pill("↺ " + str(R.string.bring_back), Pal.VIOLET) { reverse(b) })
                 c.addView(h)
@@ -870,7 +907,11 @@ class MainActivity : Activity() {
     private fun topBar(title: String, sub: TextView?): View {
         val top = hbox().apply { setPadding(0, dp(6), 0, dp(6)) }
         top.addView(tv("‹", 34f).apply {
+            contentDescription = str(R.string.back)
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(16), dp(4))
+            minWidth = dp(48)
+            minHeight = dp(48)
             setOnClickListener { showHome() }
         })
         val t = vbox()
@@ -883,11 +924,11 @@ class MainActivity : Activity() {
     // ================================================================ lists
 
     /**
-     * Copies to snap: all but the original of each group whose original is still in the index.
+     * Copies to snap older than [cutoff]: all but the original of each group whose original is still in the index.
      * Memory only (this runs on every home redraw): that the original is really still on disk
      * is checked off the main thread, right before each copy moves (DupResult.survivorCheck).
      */
-    private fun dupCopies(): IntArray {
+    private fun dupCopies(cutoff: Long): IntArray {
         val d = Store.dups ?: return IntArray(0)
         val idx = Store.index ?: return IntArray(0)
         val out = ArrayList<Int>()
@@ -895,13 +936,16 @@ class MainActivity : Activity() {
             if (!idx.alive(d.keeper(g))) continue
             for (k in d.starts[g] + 1 until d.starts[g + 1]) {
                 val i = d.order[k]
-                if (idx.alive(i)) out.add(i)
+                if (idx.alive(i) && idx.mtimes[i] < cutoff) out.add(i)
             }
         }
         return out.toIntArray()
     }
 
-    /** Members of the groups that still have at least two copies (a lone original isn't a duplicate). */
+    /**
+     * Members of the groups that still have at least two copies (a lone original isn't a
+     * duplicate), one of them older than the list's age filter.
+     */
     private fun dupListIds(): IntArray {
         val d = Store.dups ?: return IntArray(0)
         val idx = Store.index ?: return IntArray(0)
@@ -910,6 +954,7 @@ class MainActivity : Activity() {
             var alive = 0
             for (k in d.starts[g] until d.starts[g + 1]) if (idx.alive(d.order[k])) alive++
             if (alive < 2) continue
+            if ((d.starts[g] + 1 until d.starts[g + 1]).none { idx.alive(d.order[it]) && idx.mtimes[d.order[it]] < dupCutoff }) continue
             for (k in d.starts[g] until d.starts[g + 1]) {
                 val i = d.order[k]
                 if (idx.alive(i)) out.add(i)
@@ -918,17 +963,18 @@ class MainActivity : Activity() {
         return out.toIntArray()
     }
 
-    private fun openDups() {
+    private fun openDups(cutoff: Long) {
         if (Store.dups == null || Store.index == null) return
         listIndex = Store.index
         listTitle = str(R.string.card_dups)
         dupMode = true
+        dupCutoff = cutoff
         memesMode = false
         gridMode = false
         sortMode = SORT_SIZE_DESC
         listIds = dupListIds()
         selected.clear()
-        for (i in dupCopies()) selected.set(i)
+        for (i in dupCopies(cutoff)) selected.set(i)
         showList()
     }
 
@@ -974,6 +1020,7 @@ class MainActivity : Activity() {
         warnTv = tv("", 12f, Pal.DANGER, true).apply { setPadding(dp(20), 0, dp(20), dp(6)); visibility = View.GONE }
         root.addView(warnTv)
 
+        var files: AbsListView? = null
         if (listIds.isEmpty()) {
             root.addView(tv(str(R.string.nothing_here), 15f, Pal.MUTED).apply {
                 gravity = Gravity.CENTER
@@ -993,7 +1040,8 @@ class MainActivity : Activity() {
                 clipToPadding = false
             }
             // No fast scroller: it takes every tap near the right edge, where the checks are.
-            lv.selector = rounded(0, 0f)
+            lv.selector = focusRing()
+            lv.isDrawSelectorOnTop = true
             val ad = FileAdapter(idx)
             adapter = ad
             lv.adapter = ad
@@ -1005,6 +1053,7 @@ class MainActivity : Activity() {
             }
             lv.setOnItemLongClickListener { _, _, pos, _ -> preview(listIds[pos]); true }
             root.addView(lv, lp(MATCH, 0, 1f))
+            files = lv
         }
 
         val content = FrameLayout(this)
@@ -1012,13 +1061,27 @@ class MainActivity : Activity() {
         val btn = hold("", Pal.EMBER) {
             val ids = selectedIds()
             val d = Store.dups
-            if (ids.isNotEmpty()) snap(idx, ids, listTitle, if (dupMode && d != null) d.survivorCheck(idx, ids) else null)
+            if (ids.isNotEmpty()) snap(idx, ids, listTitle, if (dupMode && d != null) d.survivors(idx, ids) else null)
         }
         snapBtn = btn
         content.addView(btn, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
         btn.elevation = dpf(10f)
+        // The last row scrolls clear of the button, which grows with the font size.
+        files?.let { lv ->
+            btn.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+                val room = bottom - top + dp(34)
+                if (lv.paddingBottom != room) lv.post { lv.setPadding(lv.paddingLeft, 0, lv.paddingRight, room) }
+            }
+        }
         setScreen(content)
         updateSelInfo()
+    }
+
+    /** Shows which row a keyboard is on, and nothing for touches. */
+    private fun focusRing() = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), rounded(0, 0f))
+        addState(intArrayOf(android.R.attr.state_focused), rounded(0, dpf(6f), Pal.TEXT, dp(2)))
+        addState(intArrayOf(), rounded(0, 0f))
     }
 
     private fun selectedIds(): IntArray {
@@ -1098,7 +1161,7 @@ class MainActivity : Activity() {
             var all = 0
             for (g in 0 until d.groups) if (members[g] > 0 && members[g] == marked[g]) all++
             w.visibility = if (all > 0) View.VISIBLE else View.GONE
-            if (all > 0) w.text = str(R.string.warn_full_groups, nf.format(all))
+            if (all > 0) w.text = many(R.plurals.warn_full_groups, all)
         } else w.visibility = View.GONE
     }
 
@@ -1163,10 +1226,7 @@ class MainActivity : Activity() {
         if (F.isVisual(idx.flags[i])) {
             val max = resources.displayMetrics.widthPixels
             Thread {
-                val bmp = try {
-                    if (kind == F.K_VIDEO) ThumbnailUtils.createVideoThumbnail(File(path), Size(max, max), null)
-                    else ThumbnailUtils.createImageThumbnail(File(path), Size(max, max), null)
-                } catch (e: Throwable) { null }
+                val bmp = thumbnail(path, kind, max)
                 if (bmp != null) onMain { iv.setImageBitmap(bmp) }
             }.start()
         }
@@ -1218,6 +1278,9 @@ class MainActivity : Activity() {
                 root = row
             }
             root.tag = this
+            // Said as the state of the whole cell instead
+            check.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            ext.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         fun bindCheck(on: Boolean) {
@@ -1225,6 +1288,7 @@ class MainActivity : Activity() {
             check.background = if (on) rounded(Pal.DUST, dpf(999f))
             else rounded(0x33000000, dpf(999f), Pal.TEXT, dp(2))
             shade.setBackgroundColor(if (on) 0x55FFB547 else 0)
+            root.stateDescription = str(if (on) R.string.selected else R.string.not_selected)
         }
     }
 
@@ -1241,6 +1305,7 @@ class MainActivity : Activity() {
             h.bindCheck(selected.get(i))
             if (gridMode) {
                 h.meta.text = Fmt.size(idx.sizes[i])
+                h.root.contentDescription = "$name, ${Fmt.size(idx.sizes[i])}, ${Fmt.date(idx.mtimes[i])}"
             } else {
                 h.name.text = name
                 h.meta.text = "${Fmt.size(idx.sizes[i])} · ${Fmt.date(idx.mtimes[i])} · ${Fmt.shortDir(idx.dir(i))}"

@@ -90,12 +90,12 @@ class MemeFinder(
             if (maxD <= 1280 && !cameraShape) score += 2                    // small, not a photo's shape
             val g = dups?.groupOf?.get(i) ?: -1
             if (g >= 0 && copies != null && copies[g] >= 2) score += 3      // received more than once
-            if (near(ratio, screenRatio, 0.02) || (ratio in 1.95..2.4 && !cameraShape)) score += 2  // phone-screen shape
+            if (!cameraShape && (near(ratio, screenRatio, 0.02) || ratio in 1.95..2.4)) score += 2  // phone-screen shape
             if (bpp < 0.05) score += 1                                      // flat colors, text
             if (bpp > 0.14) score -= 1                                      // photo-like detail
             if (cameraShape && maxD >= 1500) score -= 2                     // how WhatsApp sends camera photos
 
-            if (score in 0..1) score += look(i, maxD, px)                   // unclear: one quick look
+            if (score in 0..1 && !tooBigToDecode(opts.outMimeType, w, h)) score += look(i, maxD, px)   // unclear: one quick look
             if (score >= 2) out.set(i)
         }
         return out

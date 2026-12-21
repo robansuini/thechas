@@ -5,14 +5,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -48,29 +53,42 @@ fun brandGradient(radius: Float) = GradientDrawable(
     GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Pal.VIOLET, Pal.EMBER)
 ).apply { cornerRadius = radius }
 
+/** Text size in px, following the user's font size. */
+private fun View.sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+
 /**
- * "Hold to confirm" button: it fills while you keep your finger down and only fires
- * when full. Prevents accidental snaps without confirmation dialogs. Sliding the finger off
+ * "Hold to confirm" button: it fills while you keep your finger (or the Enter key) down and only
+ * fires when full. Prevents accidental snaps without confirmation dialogs. Sliding the finger off
  * cancels it. With TalkBack, "double tap and hold" (the long-click action) is the hold.
+ *
+ * It ignores touches that go through another app's window, which could trick someone into
+ * holding it. [permanent] buttons, for what can't be undone, do so even if that window only
+ * covers some other part of the screen.
  */
-class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : View(ctx) {
+class HoldButton(ctx: Context, private val base: Int, private val fill: Int, private val permanent: Boolean = false) : View(ctx) {
     var label = ""
-        set(v) { field = v; contentDescription = v; invalidate() }
+        set(v) {
+            if (field == v) return
+            field = v; contentDescription = v; text = null
+            requestLayout(); invalidate()
+        }
     var armed = true
         set(v) { field = v; invalidate() }
     var onComplete: (() -> Unit)? = null
     var onShortTap: (() -> Unit)? = null
+    /** Another app's window is on top, so the touch was ignored. */
+    var onCovered: (() -> Unit)? = null
 
     private val holdMs = 850f
     private val d = resources.displayMetrics.density
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = base }
     private val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Pal.TEXT; style = Paint.Style.STROKE; strokeWidth = 2 * d }
     private val txt = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 15f * resources.displayMetrics.scaledDensity
+        textSize = sp(15f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        textAlign = Paint.Align.CENTER
     }
+    private var text: StaticLayout? = null
     private val rect = RectF()
     private val clip = Path()
     private var progress = 0f
@@ -80,31 +98,58 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
 
     init {
         isClickable = true
+        isFocusable = true
+        defaultFocusHighlightEnabled = false   // it draws its own ring
         isHapticFeedbackEnabled = true
     }
 
+    /** The label for a button [w] px wide: large text takes more lines instead of losing the amount. */
+    private fun textFor(w: Int): StaticLayout {
+        val room = (w - 32 * d).toInt().coerceAtLeast(1)
+        text?.let { if (it.width == room) return it }
+        return StaticLayout.Builder.obtain(label, 0, label.length, txt, room)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setMaxLines(3).setEllipsize(TextUtils.TruncateAt.END)
+            .build().also { text = it }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(resolveSize((200 * d).toInt(), widthMeasureSpec), (56 * d).toInt())
+        val w = resolveSize((200 * d).toInt(), widthMeasureSpec)
+        setMeasuredDimension(w, maxOf((56 * d).toInt(), textFor(w).height + (24 * d).toInt()))
+    }
+
+    private fun drawText(c: Canvas, color: Int) {
+        val t = textFor(width)
+        txt.color = color
+        txt.alpha = if (armed) 255 else 150
+        c.save()
+        c.translate(16 * d, (height - t.height) / 2f)
+        t.draw(c)
+        c.restore()
     }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = h / 2
+        val r = minOf(h / 2, 28 * d)
         rect.set(0f, 0f, w, h)
         bg.alpha = if (armed) 255 else 110
         c.drawRoundRect(rect, r, r, bg)
+        drawText(c, Color.WHITE)
         if (progress > 0f) {
             c.save()
             clip.reset()
             clip.addRoundRect(rect, r, r, Path.Direction.CW)
             c.clipPath(clip)
-            c.drawRect(0f, 0f, w * progress, h, fg)
+            c.clipRect(0f, 0f, w * progress, h)
+            c.drawRect(rect, fg)
+            drawText(c, Pal.BG0)   // dark text reads better on the bright fill
             c.restore()
         }
-        txt.alpha = if (armed) 255 else 150
-        val t = TextUtils.ellipsize(label, txt, w - 32 * d, TextUtils.TruncateAt.END).toString()
-        c.drawText(t, w / 2, h / 2 - (txt.descent() + txt.ascent()) / 2, txt)
+        if (isFocused) {
+            rect.inset(d, d)
+            c.drawRoundRect(rect, r - d, r - d, ring)
+        }
     }
 
     private val tick = object : Runnable {
@@ -122,6 +167,14 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
         }
     }
 
+    private fun startHold() {
+        if (!armed) return
+        holding = true
+        downAt = SystemClock.uptimeMillis()
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        postOnAnimation(tick)
+    }
+
     /** Stops a hold in progress without firing anything. */
     private fun stopHold() {
         holding = false
@@ -130,35 +183,66 @@ class HoldButton(ctx: Context, private val base: Int, private val fill: Int) : V
         invalidate()
     }
 
+    /** Let go: a hold that had barely started was a tap, which only explains how this works. */
+    private fun release() {
+        val tapped = !armed || holding && progress < 0.35f
+        stopHold()
+        if (tapped) onShortTap?.invoke()
+    }
+
     override fun onDetachedFromWindow() {
         stopHold()
         super.onDetachedFromWindow()
     }
 
+    override fun onFilterTouchEventForSecurity(e: MotionEvent): Boolean {
+        val covered = MotionEvent.FLAG_WINDOW_IS_OBSCURED or
+            if (permanent) MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED else 0
+        if (e.flags and covered == 0) return super.onFilterTouchEventForSecurity(e)
+        stopHold()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) onCovered?.invoke()
+        return false
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (!armed) return true
-                holding = true
-                downAt = SystemClock.uptimeMillis()
-                parent?.requestDisallowInterceptTouchEvent(true)
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                postOnAnimation(tick)
+                if (armed) parent?.requestDisallowInterceptTouchEvent(true)
+                startHold()
             }
             MotionEvent.ACTION_MOVE -> {
                 val out = e.x < -slop || e.y < -slop || e.x > width + slop || e.y > height + slop
                 if (holding && out) stopHold()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasHolding = holding
-                val p = progress
-                stopHold()
-                if (wasHolding && e.actionMasked == MotionEvent.ACTION_UP && p < 0.35f) onShortTap?.invoke()
-                if (!armed && e.actionMasked == MotionEvent.ACTION_UP) onShortTap?.invoke()
-                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
-            }
+            MotionEvent.ACTION_UP -> { release(); performClick() }
+            MotionEvent.ACTION_CANCEL -> stopHold()
         }
         return true
+    }
+
+    private fun isConfirm(key: Int) = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER ||
+        key == KeyEvent.KEYCODE_NUMPAD_ENTER || key == KeyEvent.KEYCODE_SPACE
+
+    override fun onKeyDown(keyCode: Int, e: KeyEvent): Boolean {
+        if (!isConfirm(keyCode)) return super.onKeyDown(keyCode, e)
+        if (e.repeatCount == 0) startHold()
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean {
+        if (!isConfirm(keyCode)) return super.onKeyUp(keyCode, e)
+        if (e.isCanceled) stopHold() else release()
+        return true
+    }
+
+    override fun onFocusChanged(gain: Boolean, direction: Int, previous: Rect?) {
+        super.onFocusChanged(gain, direction, previous)
+        stopHold()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) stopHold()   // the key or finger may be let go in another window
     }
 
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
@@ -202,7 +286,7 @@ class DustView(ctx: Context, private val reverse: Boolean) : View(ctx) {
     private val p = Paint()
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Pal.TEXT
-        textSize = 17f * resources.displayMetrics.scaledDensity
+        textSize = sp(17f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
@@ -212,6 +296,7 @@ class DustView(ctx: Context, private val reverse: Boolean) : View(ctx) {
     private var dim = 0f
     private var last = 0L
     private var started = false
+    private var ended = false
     var message = ""
     var onFinished: (() -> Unit)? = null
 
@@ -283,7 +368,10 @@ class DustView(ctx: Context, private val reverse: Boolean) : View(ctx) {
             c.drawText(message, width / 2f, height * 0.45f, tp)
         }
         if (running || any || dim > 0.01f) postInvalidateOnAnimation()
-        else onFinished?.invoke()
+        else if (!ended) {
+            ended = true
+            post { onFinished?.invoke() }   // it removes this view, which can't happen while drawing
+        }
     }
 }
 

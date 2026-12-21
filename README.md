@@ -22,10 +22,10 @@ want, and it does it in the open:
 
 - **No Internet permission.** Android enforces it: the app physically cannot send anything off
   your phone. No ads, no analytics, no "cloud" anything.
-- **No third-party libraries.** Every line of code that runs is in this repository. Nothing to
-  smuggle in trackers through.
-- **Nothing is deleted behind your back.** Every snap is reversible until you choose to sweep
-  the dust, and the app tells you exactly what it will remove.
+- **No third-party libraries** beyond Kotlin's standard library: the rest of the app's code is in
+  this repository. Nothing to smuggle in trackers through.
+- **Nothing is deleted behind your back.** Every snap is reversible for at least 7 days, unless you
+  sweep the dust yourself first, and the app tells you exactly what it will remove.
 - **Tiny and fast.** Smaller than a single photo, and it scans tens of thousands of files in seconds with very
   little memory, because a cleaner shouldn't be heavy itself.
 - **Free software (GPLv3).** Anyone can read, check, build and improve the code. Anyone who
@@ -46,15 +46,18 @@ want, and it does it in the open:
 - **System trash**: empties the `.trashed-…` files left by Files by Google and gallery apps in
   one go, without listing them.
 - **Snap and reverse snap**: snapped files turn to *dust* (an instant move on the same storage).
-  Any snap can be undone from the history. Dust is swept after 7 days, or whenever you choose.
-- **Hold to snap**: destructive actions fill up while you keep your finger down, so there are no
+  Any snap can be undone from the history. Dust older than 7 days is swept the next time you open
+  the app, or whenever you choose. A duplicate whose kept copy was since deleted or changed is
+  never swept automatically: it may be the last good one. The dust is a hidden folder,
+  `.ChasDust`, so bring back what you want before uninstalling.
+- **Hold to snap**: destructive actions fill up while you keep your finger (or Enter) down, so there are no
   accidental taps and no nagging dialogs.
 
 ## Privacy and safety
 
 - The only permission is Android's *All files access*, needed to see WhatsApp media and other
   folders. There is no network permission at all; check `app/src/main/AndroidManifest.xml`.
-- It never touches other apps' private data under `Android/` (except WhatsApp media), nor
+- It never touches other apps' private data under `Android/` (except WhatsApp and Telegram media), nor
   WhatsApp databases or backups.
 - Duplicate copies are only snapped if their original still exists on disk at that moment, and
   neither has changed since the scan.
@@ -75,7 +78,7 @@ are official.
 ## Build it yourself
 
 Android 11+ (API 30). Open the project in Android Studio, or run
-`gradle :app:assembleRelease` with Gradle 8.9+ and the Android SDK. Builds without the official
+`gradle :app:assembleRelease` with Gradle 8.11.1+ and the Android SDK. Builds without the official
 signing key are signed with your debug key: fine for testing, but they won't update an official
 install.
 
