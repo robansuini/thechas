@@ -159,11 +159,11 @@ def meme(w, h, seed, text):
     bg = r.choice([(250, 250, 250), (255, 236, 179), (200, 230, 255), (235, 235, 235), (40, 40, 48)])
     img = Image.new("RGB", (w, h), bg)
     d = ImageDraw.Draw(img)
-    band = int(h * 0.26)
+    band = int(h * 0.3)
     d.rectangle([0, 0, w, band], fill=(255, 255, 255))
-    f = font(int(w * 0.06))
+    f = font(int(w * 0.075))
     lines = wrap(d, text, f, w * 0.9)
-    lh = int(w * 0.075)
+    lh = int(w * 0.092)
     y = (band - lh * len(lines)) // 2
     for ln in lines:
         d.text(((w - d.textlength(ln, font=f)) / 2, y), ln, font=f, fill=(15, 15, 15))
@@ -272,7 +272,7 @@ def main():
 
     # Memes: square and portrait, several received more than once
     for i, text in enumerate(MEME_TEXT):
-        w, h = R.choice([(720, 720), (1080, 1080), (720, 900)])
+        w = h = R.choice([720, 1080])
         img = meme(w, h, 3000 + i, text)
         copies = 1 + (i % 3 == 0) + (i % 5 == 0)
         for c in range(copies):

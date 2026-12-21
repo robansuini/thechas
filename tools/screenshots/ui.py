@@ -111,7 +111,7 @@ if __name__ == "__main__":
     time.sleep(2)
     shot("1_home")
 
-    scroll_to("WhatsApp", exact=True, below=150, above=700)
+    scroll_to("WhatsApp", exact=True, below=150, above=420)
     shot("2_whatsapp")
     top()
 
@@ -125,8 +125,17 @@ if __name__ == "__main__":
     tap("All", exact=True)
     wait("selected", 10)
     shot("4_memes")
+    back()
+
+    tap_near("Duplicates", "Review")
+    wait("Group 1")
     # The hold bar draws its own label, so it isn't in the UI dump: press it where it sits.
-    adb("shell", "input", "swipe", "540", "1740", "540", "1740", "2200")
+    # One capture mid-snap for the dust effect, then the result.
+    press = subprocess.Popen(["adb", "shell", "input", "swipe", "540", "1740", "540", "1740", "1100"])
+    time.sleep(1.25)
+    with open(os.path.join(OUT, "5_snapping.png"), "wb") as f:
+        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
+    press.wait()
     wait("turned to dust", 120)
     shot("5_snapped")
     back()
