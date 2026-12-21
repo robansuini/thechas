@@ -1,4 +1,5 @@
 First release on F-Droid.
 - Smarter meme guess: images received more than once, phone-screen shapes and flat, text-heavy images count.
 - Sort any list by size, date, name or type.
+- See how much space is free, now and after cleaning.
 - Reliability and data-safety fixes.
