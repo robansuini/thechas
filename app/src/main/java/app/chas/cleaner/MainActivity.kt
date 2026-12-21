@@ -88,10 +88,14 @@ class MainActivity : Activity() {
     private var progressTv: TextView? = null
     private var dust: DustView? = null
     private var loadingBatches = false
+    /** Goes up when the dust changes: a list of snaps that was being read by then is read again. */
+    private var batchesVersion = 0
     private var snack: View? = null
 
     // List screen state
     private var listTitle = ""
+    /** The scan [listIds] and [selected] belong to: they are positions in it, and mean other files in any other. */
+    private var listIndex: FileIndex? = null
     private var listIds = IntArray(0)
     private var dupMode = false
     private var gridMode = false
@@ -120,17 +124,16 @@ class MainActivity : Activity() {
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         // Sweep old dust automatically, in the background
         val vols = volumes()
+        val now = now()
         Thread {
             try { Dust.migrate(vols) } catch (e: Exception) { }
-            val (n, b) = try { Dust.sweepOld(vols) } catch (e: Exception) { 0 to 0L }
+            val (n, b) = try { Dust.sweepOld(vols, now) } catch (e: Exception) { 0 to 0L }
             onMain {
                 if (n > 0) toast(getString(R.string.dust_auto_swept, Fmt.size(b)))
-                Store.batches = null
-                if (screen == HOME) showHome()
+                dustChanged()
+                if (screen == HOME || screen == DUST) refresh()
             }
         }.start()
-        // A job that finished while no activity was alive
-        Store.pendingDone?.let { Store.pendingDone = null; it(this) }
     }
 
     override fun onDestroy() {
@@ -152,9 +155,17 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Android can stack two of these: jobs report to the one on screen, also after the other closes.
+        Store.ui = WeakReference(this)
         if (!Environment.isExternalStorageManager()) showPermission()
         else if (screen == PERM || screen == HOME) showHome()
+        else if (screen == LIST) {
+            if (listIndex !== Store.index) showHome() else if (dropGoneRows()) showList()
+        }
+        // A job that finished while no activity was alive
+        Store.pendingDone?.let { Store.pendingDone = null; it(this) }
         if (Store.job != null) main.post(ticker)
+        else if (dust != null && dust?.onFinished == null) endJob()   // our job reported to the other one
     }
 
     /** Back on Android 11 and 12. From Android 13 on, BackApi33 handles it (predictive back). */
@@ -266,6 +277,9 @@ class MainActivity : Activity() {
         syncBack()
     }
 
+    private fun now() = Now(System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0))
+
     private fun volumes(): List<String> {
         val sm = getSystemService(StorageManager::class.java)
         val l = sm.storageVolumes
@@ -343,15 +357,23 @@ class MainActivity : Activity() {
         dv.finish()
     }
 
+    /** Forgets the list of snaps, because the dust on disk has changed. */
+    private fun dustChanged() {
+        Store.batches = null
+        batchesVersion++
+    }
+
     private fun loadBatches() {
         if (loadingBatches) return
         loadingBatches = true
+        val version = batchesVersion
         val vols = volumes()
         Thread {
             val b = try { Dust.batches(vols) } catch (e: Exception) { emptyList() }
             onMain {
-                Store.batches = b
                 loadingBatches = false
+                if (version != batchesVersion) { loadBatches(); return@onMain }
+                Store.batches = b
                 if (screen == HOME || screen == DUST) refresh()
             }
         }.start()
@@ -366,6 +388,11 @@ class MainActivity : Activity() {
                 Store.reset(idx, SystemClock.elapsedRealtime() - t0)
                 Store.sessionSnaps.clear()
                 thumbs.clear()
+                if (screen == LIST) {   // it lists the previous scan
+                    previewDialog?.dismiss()
+                    toast(str(R.string.list_outdated))
+                    showHome()
+                }
                 startDups()
             } else if (screen == HOME) showHome()
         }
@@ -396,22 +423,20 @@ class MainActivity : Activity() {
 
     // ================================================================ snap and reverse snap
 
-    /** [mayMove]: see [Snapper]; for duplicates, it keeps one copy of each group on disk. */
-    private fun snap(ids: IntArray, label: String, mayMove: ((Int) -> Boolean)? = null) {
-        val idx = Store.index ?: return
+    /**
+     * Snaps the files at positions [ids] of [idx], which must still be the current scan.
+     * [mayMove]: see [Snapper]; for duplicates, it keeps one copy of each group on disk.
+     */
+    private fun snap(idx: FileIndex, ids: IntArray, label: String, mayMove: ((Int) -> Boolean)? = null) {
         if (ids.isEmpty()) return
-        val job = Snapper(idx, ids, volumes(), label, mayMove)
+        if (idx !== Store.index) { toast(str(R.string.list_outdated)); showHome(); return }
+        val job = Snapper(idx, ids, volumes(), label, now(), mayMove)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.moved) idx.gone.set(i)
             if (job.ok > 0) Store.sessionSnaps[job.batchId] = job.moved.toIntArray()
-            Store.batches = null
+            dustChanged()
             scanMedia(job.removedPaths)
-            if (screen == LIST) {
-                listIds = if (dupMode) dupListIds() else listIds.filter { idx.alive(it) }.toIntArray()
-                val visible = BitSet(idx.count)
-                for (i in listIds) visible.set(i)
-                selected.and(visible)
-            }
+            if (screen == LIST) dropGoneRows()
             refresh()
             var msg = str(R.string.snap_done, nf.format(job.ok), Fmt.size(job.bytes))
             if (job.failed > 0) msg += "\n" + str(R.string.not_moved, nf.format(job.failed))
@@ -420,6 +445,17 @@ class MainActivity : Activity() {
             } else toast(msg)
             loadBatches()
         }
+    }
+
+    /** Takes files that are no longer there off the list. Returns true if there were any. */
+    private fun dropGoneRows(): Boolean {
+        val idx = listIndex ?: return false
+        val before = listIds.size
+        listIds = if (dupMode) dupListIds() else listIds.filter { idx.alive(it) }.toIntArray()
+        val visible = BitSet(idx.count)
+        for (i in listIds) visible.set(i)
+        selected.and(visible)
+        return listIds.size != before
     }
 
     private fun reverse(batch: SnapBatch) {
@@ -441,9 +477,11 @@ class MainActivity : Activity() {
             }
             if (renamed) Store.restoredNeedsRescan = true
             scanMedia(back.map { it.second })
-            Store.batches = null
+            dustChanged()
             if (screen == LIST) showHome() else refresh()
+            val missing = batch.count - back.size
             toast(str(R.string.reversed, nf.format(back.size)) +
+                (if (missing > 0) "\n" + str(R.string.not_restored, nf.format(missing)) else "") +
                 if (Store.restoredNeedsRescan) "\n" + str(R.string.reversed_rescan) else "")
             loadBatches()
         }
@@ -454,7 +492,7 @@ class MainActivity : Activity() {
         if (list.isEmpty()) return
         val job = Sweeper(volumes(), list)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
-            Store.batches = null
+            dustChanged()
             Store.sessionSnaps.clear()
             toast(str(R.string.dust_swept, Fmt.size(job.bytes)))
             refresh()
@@ -697,7 +735,7 @@ class MainActivity : Activity() {
         quickHead(c, "👯", str(R.string.card_dups), str(R.string.card_dups_sub, nf.format(ids.size), Fmt.size(b))) { openDups() }
         c.addView(hold(str(R.string.card_dups_hold, nf.format(ids.size), Fmt.size(b)), Pal.EMBER) {
             val fresh = dupCopies()
-            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(fresh, str(R.string.card_dups), d.survivorCheck(idx, fresh))
+            if (fresh.isEmpty()) toast(str(R.string.no_copies)) else snap(idx, fresh, str(R.string.card_dups), d.survivorCheck(idx, fresh))
         }, lpm(MATCH, WRAP, t = dp(12)))
         c.addView(tv(str(R.string.card_dups_rule), 12f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(8)))
         return c
@@ -882,6 +920,7 @@ class MainActivity : Activity() {
 
     private fun openDups() {
         if (Store.dups == null || Store.index == null) return
+        listIndex = Store.index
         listTitle = str(R.string.card_dups)
         dupMode = true
         memesMode = false
@@ -895,6 +934,7 @@ class MainActivity : Activity() {
 
     private fun openList(title: String, ids: IntArray, dups: Boolean, memes: Boolean) {
         val idx = Store.index ?: return
+        listIndex = idx
         listTitle = title
         dupMode = dups
         memesMode = memes
@@ -908,7 +948,7 @@ class MainActivity : Activity() {
     }
 
     private fun showList() {
-        val idx = Store.index ?: return showHome()
+        val idx = listIndex ?: return showHome()
         screen = LIST
         val root = vbox().apply { setPadding(0, dp(12), 0, 0) }
         selInfo = tv("", 13f, Pal.MUTED)
@@ -952,7 +992,7 @@ class MainActivity : Activity() {
                 setPadding(0, 0, 0, dp(90))
                 clipToPadding = false
             }
-            lv.isFastScrollEnabled = true
+            // No fast scroller: it takes every tap near the right edge, where the checks are.
             lv.selector = rounded(0, 0f)
             val ad = FileAdapter(idx)
             adapter = ad
@@ -972,7 +1012,7 @@ class MainActivity : Activity() {
         val btn = hold("", Pal.EMBER) {
             val ids = selectedIds()
             val d = Store.dups
-            if (ids.isNotEmpty()) snap(ids, listTitle, if (dupMode && d != null) d.survivorCheck(idx, ids) else null)
+            if (ids.isNotEmpty()) snap(idx, ids, listTitle, if (dupMode && d != null) d.survivorCheck(idx, ids) else null)
         }
         snapBtn = btn
         content.addView(btn, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
@@ -1022,10 +1062,11 @@ class MainActivity : Activity() {
         val menu = PopupMenu(this, anchor)
         SORT_LABELS.forEachIndexed { k, res -> menu.menu.add(0, k, k, str(res)) }
         menu.setOnMenuItemClickListener { item ->
-            if (item.itemId != sortMode) {
+            val idx = listIndex
+            // The list may have closed under the menu, if a scan ended
+            if (screen == LIST && idx != null && item.itemId != sortMode) {
                 sortMode = item.itemId
-                val idx = Store.index
-                if (idx != null) listIds = sortList(idx, listIds, sortMode)
+                listIds = sortList(idx, listIds, sortMode)
                 showList()
             }
             true
@@ -1034,7 +1075,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateSelInfo() {
-        val idx = Store.index ?: return
+        val idx = listIndex ?: return
         var n = 0
         var b = 0L
         var i = selected.nextSetBit(0)
@@ -1064,7 +1105,7 @@ class MainActivity : Activity() {
     // ================================================================ preview
 
     private fun preview(i: Int) {
-        val idx = Store.index ?: return
+        val idx = listIndex ?: return
         val path = idx.path(i)
         val kind = F.kind(idx.flags[i])
         val box = vbox().apply { setPadding(dp(18), dp(18), dp(18), dp(8)) }
@@ -1213,7 +1254,7 @@ class MainActivity : Activity() {
             }
             if (F.isVisual(f)) {
                 h.ext.text = ""
-                thumbs.load(h.thumb, i, idx.path(i), F.kind(f))
+                thumbs.load(h.thumb, idx.path(i), idx.mtimes[i], F.kind(f))
             } else {
                 h.thumb.tag = null
                 h.thumb.setImageDrawable(null)

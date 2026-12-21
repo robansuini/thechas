@@ -19,8 +19,8 @@ import java.util.concurrent.TimeUnit
  * that already left the screen are skipped without being read.
  */
 class Thumbs(private val px: Int) {
-    private val cache = object : LruCache<Int, Bitmap>(8 * 1024 * 1024) {
-        override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val main = Handler(Looper.getMainLooper())
     private val pool: ExecutorService = ThreadPoolExecutor(
@@ -39,22 +39,24 @@ class Thumbs(private val px: Int) {
         cache.evictAll()
     }
 
-    fun load(iv: ImageView, i: Int, path: String, kind: Int) {
-        iv.tag = i
-        val hit = cache.get(i)
+    /** Cached by path and date, never by position: positions change with every scan. */
+    fun load(iv: ImageView, path: String, mtime: Long, kind: Int) {
+        val key = "$mtime $path"
+        iv.tag = key
+        val hit = cache.get(key)
         if (hit != null) { iv.setImageBitmap(hit); return }
         iv.setImageDrawable(null)
         if (pool.isShutdown) return
         pool.execute {
-            if (iv.tag != i) return@execute
+            if (iv.tag != key) return@execute
             val bmp = try {
                 val f = File(path)
                 if (kind == F.K_VIDEO) ThumbnailUtils.createVideoThumbnail(f, Size(px, px), null)
                 else ThumbnailUtils.createImageThumbnail(f, Size(px, px), null)
             } catch (e: Throwable) { null }
             if (bmp != null) {
-                cache.put(i, bmp)
-                main.post { if (iv.tag == i) iv.setImageBitmap(bmp) }
+                cache.put(key, bmp)
+                main.post { if (iv.tag == key) iv.setImageBitmap(bmp) }
             }
         }
     }

@@ -12,12 +12,13 @@ class DuplicatesTest {
     @get:Rule val tmp = TemporaryFolder()
 
     /** An index of real files in one folder; returns it with the files. */
-    private fun index(vararg contents: String): Pair<FileIndex, List<File>> {
+    private fun index(vararg contents: String, flags: IntArray = IntArray(contents.size)): Pair<FileIndex, List<File>> {
         val idx = FileIndex()
         val d = idx.addDir(tmp.root.absolutePath, 0)
         val files = contents.mapIndexed { k, c ->
-            File(tmp.root, "f$k.bin").apply { writeText(c) }.also {
-                idx.add(d, it.name, it.length(), 1_000_000L + k * 10_000L, F.K_OTHER)
+            val mtime = 1_000_000L + k * 10_000L
+            File(tmp.root, "f$k.bin").apply { writeText(c); assertTrue(setLastModified(mtime)) }.also {
+                idx.add(d, it.name, it.length(), mtime, flags[k])
             }
         }
         idx.seal()
@@ -54,5 +55,36 @@ class DuplicatesTest {
         // If one member was already snapped earlier and the user chooses every remaining copy: respected.
         idx.gone.set(0)
         assertTrue(r.survivorCheck(idx, intArrayOf(1, 2))(1))
+    }
+
+    @Test fun copyIsNotSnappedIfTheOriginalChangedSinceTheScan() {
+        val same = "x".repeat(4096)
+        val (idx, files) = index(same, same)
+        val r = DupFinder(idx).run()!!
+        files[0].writeText("y".repeat(4096))   // same size, other content: the copy is now the only good one
+        assertFalse(r.survivorCheck(idx, intArrayOf(1))(1))
+    }
+
+    @Test fun copyIsNotSnappedIfItWasEditedSinceTheScan() {
+        val same = "x".repeat(4096)
+        val (idx, files) = index(same, same, same)
+        val r = DupFinder(idx).run()!!
+        files[1].writeText("edited")
+        val check = r.survivorCheck(idx, intArrayOf(1, 2))
+        assertFalse(check(1))
+        assertTrue(check(2))   // the untouched copy may still go
+    }
+
+    @Test fun copiesInFoldersThatAppsPurgeAreNeverTheKeptOne() {
+        val same = "x".repeat(4096)
+        val status = F.WA or F.WA_STATUS
+        val received = F.WA or F.WA_IMAGES
+        val sent = received or F.WA_SENT
+        val telegramApp = F.APPDIR or F.TELEGRAM
+        // The temporary copy is always the oldest one here.
+        for ((temporary, lasting) in listOf(status to received, status to sent, telegramApp to F.DOWNLOAD, telegramApp to 0)) {
+            val (idx, _) = index(same, same, flags = intArrayOf(temporary, lasting))
+            assertEquals(1, DupFinder(idx).run()!!.keeper(0))
+        }
     }
 }

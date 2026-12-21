@@ -82,6 +82,7 @@
     <string name="reverse_snap">Reverse snap</string>
     <string name="reverse_sub">%1$s files · %2$s · %3$s</string>
     <string name="reversed">Reverse snap: %1$s files are back</string>
+    <string name="not_restored">%1$s could not be brought back</string>
     <string name="reversed_rescan">Some files came back with a new name. Scan again to see them in the lists.</string>
 
     <string name="snap_hold">Hold to snap · %1$s · %2$s</string>
@@ -118,6 +119,7 @@
     <string name="open_whatsapp">Open WhatsApp</string>
     <string name="footer">Free software under the GPLv3</string>
     <string name="view_source">Source code</string>
+    <string name="list_outdated">The new scan is ready. Open the list again to see it up to date.</string>
     <string name="busy">Wait for the current task to finish</string>
     <string name="systrash_done">System trash emptied: %1$s freed</string>
     <string name="no_copies">No copies left to snap</string>

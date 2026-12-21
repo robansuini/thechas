@@ -7,10 +7,17 @@ import java.io.File
 import java.io.FileWriter
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.text.NumberFormat
 
 /** A snap kept in the dust: everything that vanished in one go. */
 class SnapBatch(val id: Long, val label: String, val count: Int, val bytes: Long)
+
+/**
+ * The time by the phone's clock ([wall]), and by a counter nobody can change ([up], ms since
+ * boot number [boot]) that only makes sense within the same boot.
+ */
+class Now(val wall: Long, val up: Long, val boot: Int)
 
 /**
  * The "dust": a trash organized in batches. Each snap is a folder named after its time,
@@ -25,6 +32,8 @@ object Dust {
     private const val MANIFEST = "manifest.tsv"
     private const val META = "snap.meta"
     private const val NOMEDIA = ".nomedia"
+    /** Added to the name of a snap folder once its automatic sweep starts: from then on it can't be undone. */
+    const val SWEEPING = ".sweeping"
     /** First line of manifests whose paths are escaped (older manifests have plain paths). */
     private const val HEADER = "#chas-manifest 2"
     /** Longest file name the file systems Android uses accept, in UTF-8 bytes. */
@@ -82,10 +91,24 @@ object Dust {
     }
 
     /**
-     * Moves [src] back to [orig] without ever replacing a file: if the name is taken it tries
+     * [path] with the characters Android 11+ refuses in new names replaced by "_". Files from
+     * older versions may still have them, and can be moved away but not back.
+     */
+    private fun legalPath(path: String) =
+        String(CharArray(path.length) { val c = path[it]; if (c in "\"*:<>?\\|" || c.code < 0x20 || c.code == 0x7F) '_' else c })
+
+    /** Moves [src] back to [orig], or to the closest name Android accepts. Returns where it ended up, or null. */
+    private fun moveBack(src: File, orig: File, move: (Path, Path) -> Unit): File? {
+        moveTo(src, orig, move)?.let { return it }
+        val legal = legalPath(orig.path)
+        return if (legal == orig.path) null else moveTo(src, File(legal), move)
+    }
+
+    /**
+     * Moves [src] to [orig] without ever replacing a file: if the name is taken it tries
      * restored_<name>, restored_2_<name>, … Returns where it ended up, or null.
      */
-    private fun moveBack(src: File, orig: File): File? {
+    private fun moveTo(src: File, orig: File, move: (Path, Path) -> Unit): File? {
         val parent = orig.parentFile ?: return null
         parent.mkdirs()
         for (n in 0 until 100) {
@@ -95,7 +118,7 @@ object Dust {
                 else -> File(parent, fitName("restored_${n}_", orig.name))
             }
             try {
-                Files.move(src.toPath(), dst.toPath())   // no REPLACE_EXISTING: fails if dst exists
+                move(src.toPath(), dst.toPath())
                 return dst
             } catch (e: FileAlreadyExistsException) {
                 continue
@@ -173,13 +196,22 @@ object Dust {
      * never overflow), and its manifest line is on disk before the file moves: if the app is
      * killed mid-snap, every file already in the dust can still be brought back.
      */
-    class Writer(private val volumes: List<String>, val id: Long, private val label: String) : Closeable {
+    class Writer(
+        private val volumes: List<String>,
+        val id: Long,
+        private val label: String,
+        private val now: Now? = null,
+        private val open: (File) -> java.io.Writer = { FileWriter(it, true) },
+    ) : Closeable {
         private val writers = HashMap<String, BufferedWriter>()
+        /** Volumes whose manifest failed (disk full): its last line may be cut, so nothing else goes there. */
+        private val broken = HashSet<String>()
         private val counts = HashMap<String, LongArray>()
         private var seq = 0
 
         fun move(f: File, size: Long): Boolean {
             val vol = volumes.firstOrNull { f.path.startsWith("$it/") } ?: return false
+            if (vol in broken) return false
             val dir = File(root(vol), id.toString())
             return try {
                 if (!dir.isDirectory) {
@@ -188,7 +220,7 @@ object Dust {
                 }
                 val stored = (seq++).toString()
                 val w = writers.getOrPut(vol) {
-                    BufferedWriter(FileWriter(File(dir, MANIFEST), true)).apply { write(HEADER); write("\n") }
+                    BufferedWriter(open(File(dir, MANIFEST))).apply { write(HEADER); write("\n") }
                 }
                 w.write(stored); w.write("\t"); w.write(escape(f.path)); w.write("\n")
                 w.flush()
@@ -197,7 +229,7 @@ object Dust {
                 val c = counts.getOrPut(vol) { LongArray(2) }
                 c[0]++; c[1] += size
                 true
-            } catch (e: Exception) { false }
+            } catch (e: Exception) { broken.add(vol); false }
         }
 
         override fun close() {
@@ -205,7 +237,8 @@ object Dust {
             for ((vol, c) in counts) {
                 try {
                     File(File(root(vol), id.toString()), META)
-                        .writeText("label=${label.replace('\n', ' ').replace('\r', ' ')}\ncount=${c[0]}\nbytes=${c[1]}\n")
+                        .writeText("label=${label.replace('\n', ' ').replace('\r', ' ')}\ncount=${c[0]}\nbytes=${c[1]}\n" +
+                            if (now != null) "boot=${now.boot}\nup=${now.up}\n" else "")
                 } catch (e: Exception) { }
             }
         }
@@ -221,13 +254,20 @@ object Dust {
     /**
      * Reverse snap: moves each file back to its original path.
      * Returns pairs (original path, path where it ended up).
+     * Synchronized, like [claimOld]: the automatic sweep can't take a batch that is coming back.
      */
-    fun restore(volumes: List<String>, b: SnapBatch, progress: (Int) -> Unit): List<Pair<String, String>> {
+    @Synchronized
+    fun restore(
+        volumes: List<String>,
+        b: SnapBatch,
+        move: (Path, Path) -> Unit = { src, dst -> Files.move(src, dst) },   // no REPLACE_EXISTING: fails if dst exists
+        progress: (Int) -> Unit,
+    ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         for (d in dirsOf(volumes, b)) {
             val manifest = File(d, MANIFEST)
             if (!manifest.exists()) continue
-            val pending = StringBuilder()
+            var pending = false
             var escaped = false
             var first = true
             manifest.forEachLine { line ->
@@ -241,12 +281,12 @@ object Dust {
                 val src = File(d, line.substring(0, tab))
                 val orig = line.substring(tab + 1).let { if (escaped) unescape(it) else it }
                 if (!src.exists()) return@forEachLine
-                val dst = moveBack(src, File(orig))
+                val dst = moveBack(src, File(orig), move)
                 if (dst != null) { out.add(orig to dst.path); progress(out.size) }
-                else pending.append(line).append('\n')
+                else pending = true
             }
-            if (pending.isEmpty()) manifest.delete()
-            else manifest.writeText((if (escaped) HEADER + "\n" else "") + pending)
+            // Kept as it is if anything is left: lines of files that are back are skipped next time.
+            if (!pending) manifest.delete()
             File(d, META).delete()   // recomputed by counting if anything is left
             // Only drop the folder once nothing of the user's is left in it.
             if (!hasUserFiles(d)) {
@@ -261,30 +301,60 @@ object Dust {
     fun sweep(volumes: List<String>, list: List<SnapBatch>, cancelled: () -> Boolean, onFile: (Long) -> Unit) {
         for (b in list) {
             for (d in dirsOf(volumes, b)) {
-                try {
-                    Files.newDirectoryStream(d.toPath()).use { ds ->
-                        for (p in ds) {
-                            if (cancelled()) return
-                            val f = p.toFile()
-                            if (!f.isFile) continue
-                            val name = f.name
-                            val len = f.length()
-                            if (f.delete() && name != MANIFEST && name != META && name != NOMEDIA) onFile(len)
-                        }
-                    }
-                } catch (e: Exception) { }
-                d.delete()
+                if (cancelled()) return
+                sweepDir(d, cancelled, onFile)
             }
         }
     }
 
+    private fun sweepDir(d: File, cancelled: () -> Boolean, onFile: (Long) -> Unit) {
+        try {
+            Files.newDirectoryStream(d.toPath()).use { ds ->
+                for (p in ds) {
+                    if (cancelled()) return
+                    val f = p.toFile()
+                    if (!f.isFile) continue
+                    val name = f.name
+                    val len = f.length()
+                    if (f.delete() && name != MANIFEST && name != META && name != NOMEDIA) onFile(len)
+                }
+            }
+        } catch (e: Exception) { }
+        d.delete()
+    }
+
+    /**
+     * How long ago the snap in [d] was made. Within the same boot it is measured with the
+     * counter, so changing the phone's clock doesn't age it; after a reboot, by date.
+     */
+    private fun age(d: File, id: Long, now: Now): Long {
+        val m = meta(File(d, META))
+        val up = m["up"]?.toLongOrNull()
+        return if (up != null && now.boot > 0 && m["boot"]?.toIntOrNull() == now.boot) now.up - up else now.wall - id
+    }
+
+    /**
+     * Takes the snaps older than KEEP_DAYS days out of the history, in one step each, so that
+     * undo never finds one half swept. Includes those of an automatic sweep that was interrupted.
+     */
+    @Synchronized
+    private fun claimOld(volumes: List<String>, now: Now): List<File> {
+        val out = ArrayList<File>()
+        for (v in volumes) for (d in root(v).listFiles() ?: continue) {
+            if (d.name.endsWith(SWEEPING)) { out.add(d); continue }
+            val id = d.name.toLongOrNull() ?: continue
+            if (!d.isDirectory || age(d, id, now) <= KEEP_DAYS * 86_400_000L) continue
+            val claimed = File(d.parentFile, d.name + SWEEPING)
+            if (d.renameTo(claimed)) out.add(claimed)
+        }
+        return out
+    }
+
     /** Automatically sweeps snaps older than KEEP_DAYS days. */
-    fun sweepOld(volumes: List<String>): Pair<Int, Long> {
-        val limit = System.currentTimeMillis() - KEEP_DAYS * 86_400_000L
-        val old = batches(volumes).filter { it.id < limit }
+    fun sweepOld(volumes: List<String>, now: Now): Pair<Int, Long> {
         var n = 0
         var b = 0L
-        sweep(volumes, old, { false }) { n++; b += it }
+        for (d in claimOld(volumes, now)) sweepDir(d, { false }) { n++; b += it }
         return n to b
     }
 }
@@ -301,6 +371,7 @@ class Snapper(
     private val ids: IntArray,
     private val volumes: List<String>,
     private val label: String,
+    private val now: Now?,
     private val mayMove: ((Int) -> Boolean)? = null,
 ) : Job {
     var batchId = 0L
@@ -324,7 +395,7 @@ class Snapper(
 
     fun run() {
         batchId = Dust.newBatchId(volumes)
-        Dust.Writer(volumes, batchId, label).use { w ->
+        Dust.Writer(volumes, batchId, label, now).use { w ->
             for (i in ids) {
                 if (cancelled) break
                 done++
