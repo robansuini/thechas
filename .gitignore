@@ -10,3 +10,4 @@ local.properties
 *.jks
 signing.properties
 .kotlin/
+__pycache__/
