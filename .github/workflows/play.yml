@@ -1,0 +1,78 @@
+name: Send to Google Play testers
+
+# Sends the signed bundle of a published release to one Google Play testing track, never to
+# production. Called by build.yml for each release; the button re-sends the latest one.
+# Off until the PLAY_TRACK variable exists. Setup: docs/google-play.md
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      PLAY_WIF_PROVIDER:
+        required: true
+      PLAY_SERVICE_ACCOUNT:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # to get a short-lived Google token: no Google key is stored anywhere
+
+concurrency: google-play
+
+jobs:
+  play:
+    if: vars.PLAY_TRACK != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the track is a testing one
+        env:
+          TRACK: ${{ vars.PLAY_TRACK }}
+        run: |
+          # An empty track would mean production for the upload action, so be strict here.
+          if ! [[ "$TRACK" =~ ^[^,]*[^,[:space:]][^,]*$ ]] || [[ "${TRACK,,}" == *production* ]]; then
+            echo "::error::PLAY_TRACK must be the name of one testing track"; exit 1
+          fi
+
+      - name: Find the release
+        id: release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [ -n "$TAG" ] || TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Get the signed bundle and its notes
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern TheChas.aab
+          CODE=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' app/build.gradle.kts)
+          mkdir whatsnew
+          cp "fastlane/metadata/android/en-US/changelogs/$CODE.txt" whatsnew/whatsnew-en-US
+
+      # Third-party actions pinned to a commit (v3.1.0 and v1.1.5).
+      - name: Sign in to Google
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
+        with:
+          workload_identity_provider: ${{ secrets.PLAY_WIF_PROVIDER }}
+          service_account: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+
+      - name: Send to the testing track
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5
+        with:
+          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
+          packageName: app.chas.cleaner
+          releaseFiles: TheChas.aab
+          tracks: ${{ vars.PLAY_TRACK }}
+          whatsNewDirectory: whatsnew

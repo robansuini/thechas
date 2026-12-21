@@ -81,9 +81,11 @@ install.
 
 ## Releases
 
-The version lives in `app/build.gradle.kts` (`versionCode` and `versionName`). To release, bump
-both, commit, and push a tag named `v<versionName>`, for example `v2.1.0`. GitHub Actions builds
-it, signs it with the official key and publishes `TheChas.apk` and `TheChas.aab` to Releases.
+Run **Actions › Publish a version** with the new version and its notes. It sets `versionCode` and
+`versionName` in `app/build.gradle.kts`, writes the changelog and tags it `v<versionName>`. GitHub
+Actions then builds it, signs it with the official key and publishes `TheChas.apk` and
+`TheChas.aab` to Releases, and to the Google Play testers once [that's set up](docs/google-play.md).
+Doing those steps by hand and pushing the tag works too.
 Store texts for F-Droid and other stores live in `fastlane/metadata/android/`.
 
 ## Contributing

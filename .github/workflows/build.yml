@@ -57,6 +57,23 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match versionName $NAME"; exit 1
           fi
 
+      # Stores reject a version code that was already used, and need its changelog.
+      - name: Check the version code is new
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          code() { sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p'; }
+          CODE=$(code < app/build.gradle.kts)
+          NOTES="fastlane/metadata/android/en-US/changelogs/$CODE.txt"
+          [ -s "$NOTES" ] || { echo "Missing changelog $NOTES"; exit 1; }
+          git fetch -q --depth=1 origin '+refs/tags/v*:refs/tags/v*'
+          for TAG in $(git tag -l 'v*'); do
+            [ "$TAG" != "$GITHUB_REF_NAME" ] || continue
+            OLD=$(git show "$TAG:app/build.gradle.kts" | code)
+            if [ -n "$OLD" ] && [ "$CODE" -le "$OLD" ]; then
+              echo "versionCode $CODE is not higher than $OLD, used in $TAG"; exit 1
+            fi
+          done
+
       - name: Build
         env:
           CHAS_KEYSTORE_PASSWORD: ${{ secrets.CHAS_KEYSTORE_PASSWORD }}
@@ -111,3 +128,17 @@ jobs:
           files: |
             TheChas.apk
             TheChas.aab
+
+  # Sends the release to the Google Play testers. Skipped until it's set up (docs/google-play.md).
+  play:
+    needs: release
+    if: vars.PLAY_TRACK != ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/play.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      PLAY_WIF_PROVIDER: ${{ secrets.PLAY_WIF_PROVIDER }}
+      PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
