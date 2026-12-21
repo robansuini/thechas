@@ -1,16 +1,29 @@
 name: Store screenshots
 
 # Takes store screenshots of the latest release on an emulator filled with generated files
-# (no real photos or personal data). Runs on pushes to the "screenshots" branch.
+# (no real photos or personal data). Runs on pushes to the "shots" branch.
 on:
   push:
-    branches: [screenshots]
+    branches: [shots]
 
 permissions:
   contents: write   # to commit the screenshots back to this branch
 
 jobs:
   shots:
+    strategy:
+      fail-fast: false
+      max-parallel: 1        # one at a time, so both can commit back to the branch
+      matrix:
+        include:
+          - name: store        # 16:9, what Google Play and F-Droid accept
+            skin: ""
+            density: ""
+            dest: fastlane/metadata/android/en-US/images/phoneScreenshots
+          - name: pixel-10-pro-xl   # 1344 x 2992 (20:9), for videos and mockups
+            skin: "-skin 1344x2992"
+            density: "480"
+            dest: tools/screenshots/pixel-10-pro-xl
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -39,6 +52,7 @@ jobs:
           APK: ${{ runner.temp }}/TheChas.apk
           MOCK: ${{ runner.temp }}/mock
           OUT: ${{ github.workspace }}/shots
+          DENSITY: ${{ matrix.density }}
         with:
           api-level: 34
           target: google_apis
@@ -47,15 +61,15 @@ jobs:
           disk-size: 64G
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot ${{ matrix.skin }}
           script: mkdir -p shots && bash tools/screenshots/capture.sh
 
       - name: Commit the screenshots to this branch
         if: always()
         run: |
-          if [ -f shots/failed.png ]; then DEST=tools/screenshots/last-failure; else DEST=fastlane/metadata/android/en-US/images/phoneScreenshots; fi
+          if [ -f shots/failed.png ]; then DEST=tools/screenshots/last-failure-${{ matrix.name }}; else DEST=${{ matrix.dest }}; fi
           rm -rf "$DEST" && mkdir -p "$DEST" && cp shots/* "$DEST"/ 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A "$DEST"
-          git commit -m "Screenshots from run ${{ github.run_id }} [skip ci]" && git push || echo "nothing to commit"
+          git commit -m "Screenshots (${{ matrix.name }}) from run ${{ github.run_id }} [skip ci]" && { git pull --rebase -q origin shots; git push; } || echo "nothing to commit"

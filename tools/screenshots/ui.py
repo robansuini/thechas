@@ -10,6 +10,15 @@ import xml.etree.ElementTree as ET
 OUT = os.environ.get("SHOTS", "shots")
 
 
+def screen():
+    """Screen size in px and px per dp, so taps land in the same place on any device."""
+    size = subprocess.run(["adb", "shell", "wm", "size"], capture_output=True, text=True).stdout
+    dens = subprocess.run(["adb", "shell", "wm", "density"], capture_output=True, text=True).stdout
+    w, h = (int(v) for v in re.findall(r"(\d+)x(\d+)", size)[-1])
+    d = int(re.findall(r"(\d+)", dens)[-1])
+    return w, h, d / 160
+
+
 def adb(*args, check=True):
     return subprocess.run(["adb", *args], check=check, capture_output=True, text=True).stdout
 
@@ -131,7 +140,9 @@ if __name__ == "__main__":
     wait("Group 1")
     # The hold bar draws its own label, so it isn't in the UI dump: press it where it sits.
     # One capture mid-snap for the dust effect, then the result.
-    press = subprocess.Popen(["adb", "shell", "input", "swipe", "540", "1740", "540", "1740", "1100"])
+    w, h, dp = screen()
+    hx, hy = str(w // 2), str(int(h - 68.6 * dp))   # the hold bar sits about 69 dp above the bottom
+    press = subprocess.Popen(["adb", "shell", "input", "swipe", hx, hy, hx, hy, "1100"])
     time.sleep(1.25)
     with open(os.path.join(OUT, "5_snap.png"), "wb") as f:
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)

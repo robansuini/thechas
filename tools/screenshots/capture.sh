@@ -29,5 +29,7 @@ for c in "enter" "clock -e hhmm 0941" "battery -e level 100 -e plugged false" \
   adb shell am broadcast -a com.android.systemui.demo -e command "$cmd" "$@" >/dev/null
 done
 
+if [ -n "${DENSITY:-}" ]; then adb shell wm density "$DENSITY"; sleep 2; fi
+adb shell wm size; adb shell wm density
 adb shell am start -W -n app.chas.cleaner/.MainActivity
 SHOTS="$OUT" python3 ui.py || { adb exec-out screencap -p > "$OUT/failed.png"; adb shell uiautomator dump /sdcard/ui.xml; adb pull /sdcard/ui.xml "$OUT/failed.xml"; exit 1; }
