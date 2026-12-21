@@ -1,0 +1,61 @@
+name: Store screenshots
+
+# Takes store screenshots of the latest release on an emulator filled with generated files
+# (no real photos or personal data). Runs on pushes to the "screenshots" branch.
+on:
+  push:
+    branches: [screenshots]
+
+permissions:
+  contents: write   # to commit the screenshots back to this branch
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Get the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo "$GITHUB_REPOSITORY" --pattern TheChas.apk --dir "$RUNNER_TEMP"
+
+      - name: Make fake storage
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core >/dev/null
+          pip install --quiet pillow
+          python3 tools/screenshots/mock_storage.py "$RUNNER_TEMP/mock"
+
+      - name: Take screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK: ${{ runner.temp }}/TheChas.apk
+          MOCK: ${{ runner.temp }}/mock
+          OUT: ${{ github.workspace }}/shots
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disk-size: 64G
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: mkdir -p shots && bash tools/screenshots/capture.sh
+
+      - name: Commit the screenshots to this branch
+        if: always()
+        run: |
+          if [ -f shots/failed.png ]; then DEST=tools/screenshots/last-failure; else DEST=fastlane/metadata/android/en-US/images/phoneScreenshots; fi
+          rm -rf "$DEST" && mkdir -p "$DEST" && cp shots/* "$DEST"/ 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A "$DEST"
+          git commit -m "Screenshots from run ${{ github.run_id }} [skip ci]" && git push || echo "nothing to commit"
