@@ -1,0 +1,6 @@
+- Fixes everything left from a full review of the app.
+- Changing the phone's clock can no longer sweep your dust early.
+- If you delete the copy you kept, its duplicate in the dust is never swept by itself.
+- The age filter also covers duplicates and the system trash.
+- Undo no longer crashes while the dust is falling.
+- Easier to use with large text, a keyboard or TalkBack.
