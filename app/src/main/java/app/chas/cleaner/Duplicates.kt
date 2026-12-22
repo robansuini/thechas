@@ -38,6 +38,19 @@ class DupResult(
         }
     }
 
+    /**
+     * Unselects every member of the groups that lost one of the files [listed] so far, whichever
+     * it was: with the copy that was to stay gone, what is still selected could be every copy left,
+     * and nobody chose that.
+     */
+    fun unselectBroken(idx: FileIndex, listed: IntArray, selected: BitSet) {
+        for (i in listed) {
+            val g = groupOf[i]
+            if (g < 0 || idx.alive(i)) continue
+            for (k in starts[g] until starts[g + 1]) selected.clear(order[k])
+        }
+    }
+
     companion object {
         const val ALL_CHOSEN = -1
         const val MUST_STAY = -2

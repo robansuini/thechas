@@ -535,15 +535,16 @@ class MainActivity : Activity() {
         if (hadRows && listIds.isNotEmpty()) { adapter?.notifyDataSetChanged(); updateSelInfo() } else showList()
     }
 
-    /** Takes files that are no longer there off the list. Returns true if there were any. */
+    /** Takes files that are no longer there off the list. Returns true if the list changed. */
     private fun dropGoneRows(): Boolean {
         val idx = listIndex ?: return false
-        val before = listIds.size
+        val before = listIds
+        if (dupMode) Store.dups?.unselectBroken(idx, before, selected)
         listIds = if (dupMode) dupListIds() else listIds.filter { idx.alive(it) }.toIntArray()
         val visible = BitSet(idx.count)
         for (i in listIds) visible.set(i)
         selected.and(visible)
-        return listIds.size != before
+        return !listIds.contentEquals(before)
     }
 
     private fun reverse(batch: SnapBatch) {

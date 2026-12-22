@@ -6,10 +6,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.util.BitSet
 
 class StoreTest {
+    @get:Rule val tmp = TemporaryFolder()
+
     private val someJob = object : Job {
         override fun status(r: Resources) = ""
         override fun cancel() {}
@@ -103,5 +107,36 @@ class StoreTest {
         assertFalse(s.index.alive(1))
         assertFalse(Store.putBack(setOf("/s/unknown")))
         assertFalse(s.index.alive(1))
+    }
+
+    /** A loaded scan with two groups: files 0, 1 and 2 (0 is the original), and files 3 and 4. */
+    private fun loadedDups(): DupResult {
+        val idx = FileIndex().apply {
+            val d = addDir("/s", 0)
+            for (n in listOf("K", "A", "B", "K2", "A2")) add(d, n, 1, 1, 0)
+            seal()
+        }
+        val dups = DupResult(intArrayOf(0, 0, 0, 1, 1), bits(0, 3), intArrayOf(0, 1, 2, 3, 4), 2, intArrayOf(0, 3, 5))
+        assertTrue(ScanStore.save(tmp.root, SavedScan(idx, dups, BitSet(), 42L), BitSet()))
+        assertTrue(Store.restore(ScanStore.load(tmp.root)!!))
+        return Store.dups!!
+    }
+
+    @Test fun aGroupIsUnselectedWhenItsOriginalVanishes() {
+        val dups = loadedDups()
+        val idx = Store.index!!
+        val selected = bits(1, 2, 4)   // as the list opens
+        assertTrue(Store.applyMissing(idx, bits(), bits(0)))
+        dups.unselectBroken(idx, intArrayOf(0, 1, 2, 3, 4), selected)
+        assertEquals(bits(4), selected)
+    }
+
+    @Test fun aGroupIsUnselectedWhenTheCopyTheUserKeptVanishes() {
+        val dups = loadedDups()
+        val idx = Store.index!!
+        val selected = bits(0, 2, 4)   // the user keeps 1 instead of the original
+        assertTrue(Store.applyMissing(idx, bits(), bits(1)))
+        dups.unselectBroken(idx, intArrayOf(0, 1, 2, 3, 4), selected)
+        assertEquals(bits(4), selected)
     }
 }
