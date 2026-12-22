@@ -11,7 +11,10 @@ class SavedScan(val index: FileIndex, val dups: DupResult, val memes: BitSet, va
 /** Keeps the last scan in one file. */
 object ScanStore {
     const val FILE = "scan.bin"
-    /** Raise it when the layout or the meaning of the flags changes: older scans are then dropped. */
+    /**
+     * Raise it when the layout or the meaning of the flags changes, or what decides the saved
+     * result: DupFinder's eligible and score, and the meme scoring. Older scans are then dropped.
+     */
     const val FORMAT = 1
 
     /** [gone] is a copy of the index's own set, taken by the caller. False if it failed; it never throws. */

@@ -102,6 +102,7 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
     /** Taken right before each read. The last one of a file belongs to the read that covers it whole. */
     private val ctimes = LongArray(idx.count) { NO_CTIME }
 
+    /** Saved scans keep what this decides: raise ScanStore.FORMAT when it changes. */
     private fun eligible(i: Int): Boolean {
         val f = idx.flags[i]
         if (!idx.alive(i) || idx.sizes[i] < 1024) return false
@@ -174,6 +175,7 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
     /**
      * Which copy to keep: the camera one, then the one not from WhatsApp or Downloads, then the oldest.
      * Never one that its app deletes by itself (viewed statuses, Telegram's own folder), unless all are.
+     * Saved scans keep what this decides: raise ScanStore.FORMAT when it changes.
      */
     private fun score(i: Int): Long {
         val f = idx.flags[i]

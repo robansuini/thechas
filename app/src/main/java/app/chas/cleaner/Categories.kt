@@ -137,7 +137,8 @@ object Store {
 
     private class Save(val dir: File, val scan: SavedScan, val gone: BitSet)
     private val nextSave = AtomicReference<Save?>()
-    private val saver = Executors.newSingleThreadExecutor()
+    /** Not private so that tests can wait for it. */
+    internal val saver = Executors.newSingleThreadExecutor()
 
     fun reset(idx: FileIndex, millis: Long) {
         index = idx
@@ -174,28 +175,33 @@ object Store {
     }
 
     /**
-     * Returns the files at [paths] to the lists. False if some isn't in the index. Only looks
-     * among those that are gone: going through the whole index would hold up the main thread.
+     * Returns the files at [paths] to the lists. False if some isn't in the index.
      * [ctimes]: the new change times of duplicates, which count only if they were snapped
      * ([snappedAt]) after this scan: before, they were compared with another one.
      */
     fun putBack(paths: Set<String>, ctimes: Map<String, Long> = emptyMap(), snappedAt: Long = 0L): Boolean {
         val idx = index ?: return false
+        val left = HashSet(paths)
         val now = HashMap<Int, Long>()
-        var found = 0
-        var i = idx.gone.nextSetBit(0)
-        while (i >= 0 && found < paths.size) {
+        fun look(i: Int) {
             val path = idx.path(i)
-            if (path in paths) {
-                idx.gone.clear(i)
-                found++
-                ctimes[path]?.let { now[i] = it }
+            if (!left.remove(path)) return
+            idx.gone.clear(i)
+            ctimes[path]?.let { now[i] = it }
+        }
+        var i = idx.gone.nextSetBit(0)
+        while (i >= 0 && left.isNotEmpty()) { look(i); i = idx.gone.nextSetBit(i + 1) }
+        // The rest may be listed already. By folder first: this is the main thread, and the index is long.
+        if (left.isNotEmpty()) {
+            val dirs = left.mapTo(HashSet()) { it.substringBeforeLast('/') }
+            for (k in 0 until idx.count) {
+                if (left.isEmpty()) break
+                if (idx.alive(k) && idx.dir(k) in dirs) look(k)
             }
-            i = idx.gone.nextSetBit(i + 1)
         }
         // A new object: the one before may be on its way to the disk.
         if (now.isNotEmpty() && snappedAt > scannedAt) dups = dups?.withCtimes(now)
-        return found == paths.size
+        return left.isEmpty()
     }
 
     /**

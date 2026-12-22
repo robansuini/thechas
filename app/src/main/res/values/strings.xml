@@ -118,8 +118,8 @@
     </plurals>
     <string name="not_moved">%1$s could not be moved</string>
     <plurals name="left_changed">
-        <item quantity="one">%1$s file changed since the scan, so it stayed. Scan again to see it as it is now.</item>
-        <item quantity="other">%1$s files changed since the scan, so they stayed. Scan again to see them as they are now.</item>
+        <item quantity="one">%1$s file stayed: it or its original changed since the scan. Scan again to see it as it is now.</item>
+        <item quantity="other">%1$s files stayed: they or their originals changed since the scan. Scan again to see them as they are now.</item>
     </plurals>
     <string name="undo">Undo</string>
 
@@ -159,5 +159,9 @@
     <string name="list_outdated">The new scan is ready. Open the list again to see it up to date.</string>
     <string name="busy">Wait for the current task to finish</string>
     <string name="systrash_done">System trash emptied: %1$s freed</string>
+    <plurals name="systrash_changed">
+        <item quantity="one">%1$s file changed since the scan, so it stayed. Scan again to see it as it is now.</item>
+        <item quantity="other">%1$s files changed since the scan, so they stayed. Scan again to see them as they are now.</item>
+    </plurals>
     <string name="no_copies">No copies left to snap</string>
 </resources>

@@ -62,6 +62,7 @@ want, and it does it in the open:
 - Duplicate copies are only snapped if their original still exists on disk at that moment, and
   neither has changed since the scan.
 - The last scan is kept in the app's private storage, so updates and restarts don't lose it. Uninstalling the app deletes it.
+- Fingerprints of the files read are kept there too, to make the next scan faster.
 - See [SECURITY.md](SECURITY.md) to report a problem.
 
 ## WhatsApp chats and groups

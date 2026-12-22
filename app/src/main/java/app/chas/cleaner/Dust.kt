@@ -461,7 +461,7 @@ class Snapper(
         private set
     var failed = 0
         private set
-    /** Files left alone because their size or date is not the scan's any more. */
+    /** Files left alone because they, or the copies that were to stay, are not as the scan saw them. */
     var changed = 0
         private set
     var bytes = 0L
@@ -486,7 +486,7 @@ class Snapper(
                 // What the user chose is what the scan saw. A missing file just fails to move.
                 if (!idx.unchanged(i) && File(path).exists()) { changed++; continue }
                 val kept = survivor?.invoke(i) ?: DupResult.ALL_CHOSEN
-                if (kept == DupResult.MUST_STAY) { failed++; continue }
+                if (kept == DupResult.MUST_STAY) { changed++; continue }
                 if (w.move(File(path), idx.sizes[i], if (kept >= 0) idx.path(kept) else null)) {
                     ok++; bytes += idx.sizes[i]; moved.add(i); removedPaths.add(path)
                 } else failed++

@@ -594,7 +594,7 @@ class MainActivity : Activity() {
             scanMedia(job.removedPaths)
             refresh()
             val msg = str(R.string.systrash_done, Fmt.size(job.bytes))
-            if (job.changed > 0) showSnack(msg + "\n" + many(R.plurals.left_changed, job.changed), null) else toast(msg)
+            if (job.changed > 0) showSnack(msg + "\n" + many(R.plurals.systrash_changed, job.changed), null) else toast(msg)
             Store.save(scanDir)
         }
     }
@@ -624,6 +624,7 @@ class MainActivity : Activity() {
             background = rounded(Pal.CARD2, dpf(18f), Pal.STROKE, dp(1))
             setPadding(dp(16), dp(12), if (onUndo != null) dp(10) else dp(16), dp(12))
             elevation = dpf(12f)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE   // read aloud, as a toast is
         }
         bar.addView(tv(msg, 14f), lp(0, WRAP, 1f))
         if (onUndo != null) bar.addView(pill(str(R.string.undo), Pal.VIOLET) {

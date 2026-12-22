@@ -151,7 +151,8 @@ class DuplicatesTest {
         val (idx, files) = index(same, same)
         val r = DupFinder(idx).run()!!
         rewrite(files[0])
-        assertEquals(0, snap(idx, r, 1).ok)
+        val job = snap(idx, r, 1)
+        assertEquals(0, job.ok); assertEquals(1, job.changed); assertEquals(0, job.failed)
         assertTrue(files[1].exists())
     }
 

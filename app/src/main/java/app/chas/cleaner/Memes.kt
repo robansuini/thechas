@@ -20,6 +20,7 @@ import java.util.BitSet
  * checking for large flat areas, few colors and caption bands at the top or bottom.
  * Stickers and GIFs always count.
  * Headers and looks already in [prints] are not read from storage again.
+ * Saved scans keep the result: raise ScanStore.FORMAT when the scoring changes.
  */
 class MemeFinder(
     private val idx: FileIndex,

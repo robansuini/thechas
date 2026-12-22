@@ -9,6 +9,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.BitSet
 
 class StoreTest {
@@ -138,5 +139,45 @@ class StoreTest {
         assertTrue(Store.applyMissing(idx, bits(), bits(1)))
         dups.unselectBroken(idx, intArrayOf(0, 1, 2, 3, 4), selected)
         assertEquals(bits(4), selected)
+    }
+
+    @Test fun aFileAlreadyListedIsNotReportedAsUnknown() {
+        val s = saved()
+        s.index.setGone(bits(0))
+        assertTrue(Store.restore(s))
+        // A check, or a snap that was never saved, may have left it in the lists.
+        assertTrue(Store.putBack(setOf("/s/a", "/s/b")))
+        assertTrue(s.index.gone.isEmpty)
+        assertFalse(Store.putBack(setOf("/s/b", "/s/unknown")))
+    }
+
+    /** Waits for the saves asked for so far. */
+    private fun saved(dir: File): SavedScan? {
+        Store.saver.submit {}.get()
+        return ScanStore.load(dir)
+    }
+
+    @Test fun anUnfinishedAnalysisKeepsTheSavedScan() {
+        assertTrue(Store.restore(saved()))
+        Store.save(tmp.root)
+        assertEquals(42L, saved(tmp.root)!!.scannedAt)
+
+        Store.reset(index(), 1)
+        Store.save(tmp.root)
+        Store.dups = saved().dups   // cancelled while it looked for memes
+        Store.save(tmp.root)
+        assertEquals(42L, saved(tmp.root)!!.scannedAt)
+    }
+
+    @Test fun aSavedScanKeepsWhatWasGoneAtThatMoment() {
+        assertTrue(Store.restore(saved()))
+        val idx = Store.index!!
+        idx.gone.set(1)
+        Store.save(tmp.root)
+        idx.gone.set(2)
+        val loaded = saved(tmp.root)!!
+        assertEquals(bits(1), loaded.index.gone)
+        assertEquals(bits(2), loaded.memes)
+        assertEquals("/s/c", loaded.index.path(2))
     }
 }
