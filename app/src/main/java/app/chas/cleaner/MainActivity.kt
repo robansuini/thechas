@@ -461,6 +461,7 @@ class MainActivity : Activity() {
             refresh()
             var msg = many(R.plurals.snap_done, job.ok, Fmt.size(job.bytes))
             if (job.failed > 0) msg += "\n" + str(R.string.not_moved, nf.format(job.failed))
+            if (job.changed > 0) msg += "\n" + many(R.plurals.left_changed, job.changed)
             if (job.ok > 0) showSnack(msg) {
                 reverse(SnapBatch(job.batchId, label, job.ok, job.bytes))
             } else toast(msg)
@@ -528,7 +529,8 @@ class MainActivity : Activity() {
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.removed) idx.gone.set(i)
             scanMedia(job.removedPaths)
-            toast(str(R.string.systrash_done, Fmt.size(job.bytes)))
+            toast(str(R.string.systrash_done, Fmt.size(job.bytes)) +
+                if (job.changed > 0) "\n" + many(R.plurals.left_changed, job.changed) else "")
             refresh()
         }
     }

@@ -116,6 +116,10 @@
         <item quantity="other">%1$s files turned to dust · %2$s</item>
     </plurals>
     <string name="not_moved">%1$s could not be moved</string>
+    <plurals name="left_changed">
+        <item quantity="one">%1$s file changed since the scan, so it stayed. Scan again to see it as it is now.</item>
+        <item quantity="other">%1$s files changed since the scan, so they stayed. Scan again to see them as they are now.</item>
+    </plurals>
     <string name="undo">Undo</string>
 
     <string name="sel_info">%1$s of %2$s selected · %3$s</string>

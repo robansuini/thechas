@@ -455,6 +455,9 @@ class Snapper(
         private set
     var failed = 0
         private set
+    /** Files left alone because their size or date is not the scan's any more. */
+    var changed = 0
+        private set
     var bytes = 0L
         private set
     val moved = ArrayList<Int>()
@@ -473,9 +476,11 @@ class Snapper(
                 if (cancelled) break
                 done++
                 if (!idx.alive(i)) continue
+                val path = idx.path(i)
+                // What the user chose is what the scan saw. A missing file just fails to move.
+                if (!idx.unchanged(i) && File(path).exists()) { changed++; continue }
                 val kept = survivor?.invoke(i) ?: DupResult.ALL_CHOSEN
                 if (kept == DupResult.MUST_STAY) { failed++; continue }
-                val path = idx.path(i)
                 if (w.move(File(path), idx.sizes[i], if (kept >= 0) idx.path(kept) else null)) {
                     ok++; bytes += idx.sizes[i]; moved.add(i); removedPaths.add(path)
                 } else failed++
@@ -516,6 +521,9 @@ class SysTrashEmptier(private val idx: FileIndex, private val cutoff: Long) : Jo
         private set
     @Volatile var bytes = 0L
         private set
+    /** Files left alone because their size or date is not the scan's any more. */
+    var changed = 0
+        private set
     val removedPaths = ArrayList<String>()
     /** Files no longer on disk; applied to the index on the main thread once the job is done. */
     val removed = ArrayList<Int>()
@@ -530,6 +538,8 @@ class SysTrashEmptier(private val idx: FileIndex, private val cutoff: Long) : Jo
             if (!matches(idx, i, cutoff)) continue
             val path = idx.path(i)
             val f = File(path)
+            // Deleting is for good: never a file other than the one the scan saw.
+            if (!idx.unchanged(i) && f.exists()) { changed++; continue }
             if (f.delete()) {
                 count++; bytes += idx.sizes[i]
             } else if (f.exists()) continue
