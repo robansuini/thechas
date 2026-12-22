@@ -44,7 +44,8 @@ background or a reboot all lose it, and the user has to scan again.
 
 ## Design
 
-- **Saved scan:** `scan.bin` in the app's `filesDir`, with a format number and a checksum. It is
+- **Saved scan:** `scan.bin` in the app's `noBackupFilesDir` (backups and transfers to
+  another phone never copy it), with a format number and a checksum. It is
   written to a temporary file and then renamed, so a full disk or a sudden close leaves the
   previous one intact. It is saved when an analysis ends and after each snap, reverse snap or
   system trash emptying.
@@ -56,7 +57,10 @@ background or a reboot all lose it, and the user has to scan again.
 - **On opening:** load, show, and check in the background which files exist. A file that exists
   again (undone snap, SD card back in) returns to the lists.
 - **Before snapping or emptying:** size and date must match the scan. If not, the file stays and
-  the result says how many stayed.
+  the result says how many stayed. For duplicates the ctime must match too, both of the copy and of
+  the one that stays; undoing a snap refreshes it.
+- **Duplicates list:** when a file disappears from a group, the rest of the group is unselected. The
+  app never turns its own preselection into every copy.
 
 ## Left to the builder (calls made here, not discussed)
 
