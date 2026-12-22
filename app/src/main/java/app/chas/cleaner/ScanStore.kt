@@ -18,9 +18,10 @@ object ScanStore {
     fun save(dir: File, scan: SavedScan, gone: BitSet): Boolean = writeChecked(dir, FILE, FORMAT) { out ->
         out.writeLong(scan.scannedAt)
         scan.index.write(out, gone)
-        // The rest of the duplicates follows from these two.
+        // The rest of the duplicates follows from these three.
         out.writeInts(scan.dups.order)
         out.writeInts(scan.dups.starts)
+        out.writeLongs(scan.dups.ctimes)
         out.writeBits(scan.memes)
     }
 
@@ -28,11 +29,11 @@ object ScanStore {
     fun load(dir: File): SavedScan? = readChecked(dir, FILE, FORMAT) { inp ->
         val scannedAt = inp.readLong()
         val index = FileIndex.read(inp)
-        val dups = dups(index.count, inp.readInts(), inp.readInts())
+        val dups = dups(index.count, inp.readInts(), inp.readInts(), inp.readLongs())
         SavedScan(index, dups, inp.readBits(), scannedAt)
     }
 
-    private fun dups(count: Int, order: IntArray, starts: IntArray): DupResult {
+    private fun dups(count: Int, order: IntArray, starts: IntArray, ctimes: LongArray): DupResult {
         val groups = starts.size - 1
         val groupOf = IntArray(count) { -1 }
         val keep = BitSet(count)
@@ -40,7 +41,7 @@ object ScanStore {
             keep.set(order[starts[g]])   // the kept copy is the first of each group
             for (k in starts[g] until starts[g + 1]) groupOf[order[k]] = g
         }
-        return DupResult(groupOf, keep, order, groups, starts)
+        return DupResult(groupOf, keep, order, groups, starts, ctimes)
     }
 }
 

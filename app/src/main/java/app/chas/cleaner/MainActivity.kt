@@ -558,7 +558,7 @@ class MainActivity : Activity() {
             dropSnack()   // its undo may be for this snap
             val back = pairs ?: emptyList()
             // Back, but the lists of this scan don't have them
-            val unlisted = Store.index != null && !Store.putBack(back.mapTo(HashSet()) { it.second })
+            val unlisted = Store.index != null && !Store.putBack(back.mapTo(HashSet()) { it.second }, job.ctimes, batch.id)
             if (unlisted) Store.restoredNeedsRescan = true
             scanMedia(back.map { it.second })
             dustChanged()

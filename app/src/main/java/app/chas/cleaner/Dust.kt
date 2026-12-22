@@ -300,7 +300,8 @@ object Dust {
 
     /**
      * Reverse snap: moves each file back to its original path.
-     * Returns pairs (original path, path where it ended up).
+     * Returns pairs (original path, path where it ended up). [onDuplicate] gets each file that
+     * went as a duplicate with a kept copy, once it is back at its original path.
      * Synchronized, like [claim]: the automatic sweep can't take a batch that is coming back.
      */
     @Synchronized
@@ -308,6 +309,7 @@ object Dust {
         volumes: List<String>,
         b: SnapBatch,
         move: (Path, Path) -> Unit = { src, dst -> Files.move(src, dst) },   // no REPLACE_EXISTING: fails if dst exists
+        onDuplicate: (String) -> Unit = {},
         progress: (Int) -> Unit,
     ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
@@ -316,7 +318,11 @@ object Dust {
             entries(d) { e ->
                 if (!e.stored.exists()) return@entries
                 val dst = moveBack(e.stored, File(e.orig), move)
-                if (dst != null) { out.add(e.orig to dst.path); progress(out.size) }
+                if (dst != null) {
+                    if (e.kept != null && dst.path == e.orig) onDuplicate(e.orig)
+                    out.add(e.orig to dst.path)
+                    progress(out.size)
+                }
             }
             // Counted again if anything is left
             if (!writeMeta(d, meta(File(d, META)) - "count" - "bytes")) File(d, META).delete()
@@ -496,7 +502,15 @@ class Reverser(private val volumes: List<String>, private val batch: SnapBatch) 
     override fun status(r: Resources): String =
         r.getString(R.string.status_reverse, NumberFormat.getIntegerInstance().format(done))
 
-    fun run(): List<Pair<String, String>> = Dust.restore(volumes, batch) { done = it }
+    /**
+     * New change times of the duplicates that are back, by path: moving a file changes it. Only
+     * those that had a kept copy, because they were checked right before they went; for any other,
+     * the new time could hide a real change.
+     */
+    val ctimes = HashMap<String, Long>()
+
+    fun run(): List<Pair<String, String>> =
+        Dust.restore(volumes, batch, onDuplicate = { ctimes[it] = changeTime(it) }) { done = it }
 }
 
 /** Sweeping the dust: this is where space is actually freed. */

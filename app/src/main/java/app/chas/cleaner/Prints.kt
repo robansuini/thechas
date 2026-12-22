@@ -9,9 +9,18 @@ import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /** What the header of an image says, and whether it is [tooBigToDecode]. */
 class Shape(val w: Int, val h: Int, val tooBig: Boolean)
+
+/** Change time that is not known, or can't be trusted. */
+const val NO_CTIME = Long.MIN_VALUE
+
+/** The change time (ctime) of a file, in nanoseconds since 1970, or [NO_CTIME] if it can't be read. */
+fun changeTime(path: String): Long = try {
+    (Files.getAttribute(Paths.get(path), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime).to(TimeUnit.NANOSECONDS)
+} catch (e: Exception) { NO_CTIME }
 
 /**
  * What was read from each file, by path, size, date and change time. [dir] null: memory only.
@@ -40,15 +49,15 @@ class Prints(private val dir: File? = null, private val within: String = "") {
     private var map = HashMap<Key, Entry>()
     private val md = MessageDigest.getInstance("SHA-256")
 
-    /** Null outside [within] or with no change time. Ask before reading the content, so a later change reads anew. */
-    fun key(path: String, size: Long, mtime: Long): Key? {
-        if (within.isNotEmpty() && !path.startsWith("$within/")) return null
-        val ctime = try {
-            Files.getAttribute(Paths.get(path), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime
-        } catch (e: Exception) { return null }
-        val t = ctime.toInstant()
+    /** The change time of a file, or [NO_CTIME] outside [within]. */
+    fun ctime(path: String): Long =
+        if (within.isNotEmpty() && !path.startsWith("$within/")) NO_CTIME else changeTime(path)
+
+    /** Null with no change time. Ask before reading the content, so a later change reads anew. */
+    fun key(path: String, size: Long, mtime: Long, ctime: Long = ctime(path)): Key? {
+        if (ctime == NO_CTIME) return null
         // The numbers first, with a fixed length: they can't run into the path.
-        md.update(ByteBuffer.allocate(32).putLong(size).putLong(mtime).putLong(t.epochSecond).putLong(t.nano.toLong()).array())
+        md.update(ByteBuffer.allocate(24).putLong(size).putLong(mtime).putLong(ctime).array())
         val d = ByteBuffer.wrap(md.digest(path.toByteArray(Charsets.UTF_8)))
         return Key(d.long, d.long)
     }

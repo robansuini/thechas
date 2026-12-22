@@ -176,15 +176,25 @@ object Store {
     /**
      * Returns the files at [paths] to the lists. False if some isn't in the index. Only looks
      * among those that are gone: going through the whole index would hold up the main thread.
+     * [ctimes]: the new change times of duplicates, which count only if they were snapped
+     * ([snappedAt]) after this scan: before, they were compared with another one.
      */
-    fun putBack(paths: Set<String>): Boolean {
+    fun putBack(paths: Set<String>, ctimes: Map<String, Long> = emptyMap(), snappedAt: Long = 0L): Boolean {
         val idx = index ?: return false
+        val now = HashMap<Int, Long>()
         var found = 0
         var i = idx.gone.nextSetBit(0)
         while (i >= 0 && found < paths.size) {
-            if (idx.path(i) in paths) { idx.gone.clear(i); found++ }
+            val path = idx.path(i)
+            if (path in paths) {
+                idx.gone.clear(i)
+                found++
+                ctimes[path]?.let { now[i] = it }
+            }
             i = idx.gone.nextSetBit(i + 1)
         }
+        // A new object: the one before may be on its way to the disk.
+        if (now.isNotEmpty() && snappedAt > scannedAt) dups = dups?.withCtimes(now)
         return found == paths.size
     }
 

@@ -28,7 +28,7 @@ class ScanStoreTest {
         return idx
     }
 
-    private fun noDups(count: Int) = DupResult(IntArray(count) { -1 }, BitSet(), IntArray(0), 0, IntArray(1))
+    private fun noDups(count: Int) = DupResult(IntArray(count) { -1 }, BitSet(), IntArray(0), 0, IntArray(1), LongArray(0))
 
     private fun scan(idx: FileIndex) = SavedScan(idx, noDups(idx.count), BitSet(), 42L)
 
@@ -51,7 +51,7 @@ class ScanStoreTest {
     @Test fun aScanLoadsAsItWasSaved() {
         val idx = index("a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg")
         // One group, files 0, 2 and 4; the kept one is not the lowest.
-        val dups = DupResult(intArrayOf(0, -1, 0, -1, 0), bits(2), intArrayOf(2, 0, 4), 1, intArrayOf(0, 3))
+        val dups = DupResult(intArrayOf(0, -1, 0, -1, 0), bits(2), intArrayOf(2, 0, 4), 1, intArrayOf(0, 3), longArrayOf(1_700_000_000_123_456_789L, NO_CTIME, -1L))
         val loaded = saveAndLoad(SavedScan(idx, dups, bits(4), 1_234_567_890_123L))
 
         assertSameFiles(idx, loaded.index)
@@ -60,6 +60,7 @@ class ScanStoreTest {
         assertEquals(1, loaded.dups.groups)
         assertArrayEquals(dups.order, loaded.dups.order)
         assertArrayEquals(dups.starts, loaded.dups.starts)
+        assertArrayEquals(dups.ctimes, loaded.dups.ctimes)
         assertEquals(dups.keep, loaded.dups.keep)
         assertArrayEquals(dups.groupOf, loaded.dups.groupOf)
     }

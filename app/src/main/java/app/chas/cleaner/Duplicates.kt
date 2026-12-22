@@ -13,6 +13,7 @@ class DupResult(
     val order: IntArray,     // members of all groups, grouped, with the kept copy first
     val groups: Int,
     val starts: IntArray,    // group g is order[starts[g] until starts[g + 1]]
+    val ctimes: LongArray,   // change time of each file of order when it was read, or NO_CTIME
 ) {
     fun keeper(g: Int) = order[starts[g]]
 
@@ -32,10 +33,30 @@ class DupResult(
             if (g < 0) return@check ALL_CHOSEN
             val survivor = byGroup.getOrPut(g) {
                 val staying = (starts[g] until starts[g + 1]).map { order[it] }.filter { !sel.get(it) && idx.alive(it) }
-                if (staying.isEmpty()) ALL_CHOSEN else staying.firstOrNull { idx.unchanged(it) } ?: MUST_STAY
+                if (staying.isEmpty()) ALL_CHOSEN else staying.firstOrNull { asCompared(idx, g, it) } ?: MUST_STAY
             }
-            if (survivor >= 0 && !idx.unchanged(i)) MUST_STAY else survivor
+            if (survivor >= 0 && !asCompared(idx, g, i)) MUST_STAY else survivor
         }
+    }
+
+    /**
+     * True if file [i] of group [g] is still the one that was read. The change time also tells of
+     * a file rewritten with its old date; where it isn't known, size and date have to do.
+     */
+    private fun asCompared(idx: FileIndex, g: Int, i: Int): Boolean {
+        if (!idx.unchanged(i)) return false
+        val known = ctimes[(starts[g] until starts[g + 1]).first { order[it] == i }]
+        return known == NO_CTIME || changeTime(idx.path(i)) == known
+    }
+
+    /**
+     * The same groups with the change times [now], by file. Those that weren't known stay so, and
+     * one that can't be read now leaves the old one: not knowing would ask for less.
+     */
+    fun withCtimes(now: Map<Int, Long>): DupResult {
+        val new = ctimes.copyOf()
+        for (k in new.indices) if (new[k] != NO_CTIME) now[order[k]]?.let { if (it != NO_CTIME) new[k] = it }
+        return DupResult(groupOf, keep, order, groups, starts, new)
     }
 
     /**
@@ -78,6 +99,8 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
 
     private val buf = ByteArray(64 * 1024)
     private val md: MessageDigest = MessageDigest.getInstance("SHA-256")
+    /** Taken right before each read. The last one of a file belongs to the read that covers it whole. */
+    private val ctimes = LongArray(idx.count) { NO_CTIME }
 
     private fun eligible(i: Int): Boolean {
         val f = idx.flags[i]
@@ -123,13 +146,15 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
     private fun partial(i: Int): ByteArray? {
         val path = idx.path(i)
         val size = idx.sizes[i]
-        return prints.partial(prints.key(path, size, idx.mtimes[i])) { readPartial(path, size) }
+        ctimes[i] = prints.ctime(path)
+        return prints.partial(prints.key(path, size, idx.mtimes[i], ctimes[i])) { readPartial(path, size) }
     }
 
     private fun full(i: Int): ByteArray? {
         val path = idx.path(i)
         val size = idx.sizes[i]
-        return prints.full(prints.key(path, size, idx.mtimes[i])) { readFull(path, size) }
+        ctimes[i] = prints.ctime(path)
+        return prints.full(prints.key(path, size, idx.mtimes[i], ctimes[i])) { readFull(path, size) }
     }
 
     private fun key(d: ByteArray): String = d.joinToString("") { "%02x".format(it) }
@@ -222,6 +247,6 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
             }
         }
         starts[finalGroups.size] = o
-        return DupResult(groupOf, keep, order, finalGroups.size, starts)
+        return DupResult(groupOf, keep, order, finalGroups.size, starts, LongArray(order.size) { ctimes[order[it]] })
     }
 }
