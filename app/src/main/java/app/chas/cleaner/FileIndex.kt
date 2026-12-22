@@ -1,11 +1,16 @@
 package app.chas.cleaner
 
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.BitSet
 
-/** Bits describing each file. The low 4 bits are the type; the rest, where it comes from. */
+/**
+ * Bits describing each file. The low 4 bits are the type; the rest, where it comes from.
+ * Saved scans keep these flags: raise ScanStore.FORMAT when they change.
+ */
 object F {
     const val KIND_MASK = 0xF
     const val K_OTHER = 0
@@ -68,6 +73,7 @@ class FileIndex {
     private var nameLen = IntArray(4096)
     private var pool = ByteArray(256 * 1024)
     private var poolLen = 0
+    private var sealed = false
 
     /** Files already deleted or snapped. Sized when the scan finishes. */
     var gone = BitSet()
@@ -120,6 +126,7 @@ class FileIndex {
         pool = pool.copyOf(poolLen)
         dirFlagArr = dirFlagArr.copyOf(dirs.size)
         gone = BitSet(maxOf(count, 1))
+        sealed = true
     }
 
     fun name(i: Int) = String(pool, nameOff[i], nameLen[i], Charsets.UTF_8)
@@ -132,6 +139,62 @@ class FileIndex {
         val a = Files.readAttributes(Paths.get(path(i)), BasicFileAttributes::class.java)
         a.size() == sizes[i] && a.lastModifiedTime().toMillis() == mtimes[i]
     } catch (e: Exception) { false }
+
+    /**
+     * Files that are certainly not on disk now (one that can't be checked counts as present).
+     * Slow: not for the main thread.
+     */
+    fun missing(): BitSet {
+        val out = BitSet(count)
+        for (i in 0 until count) {
+            val absent = try { Files.notExists(Paths.get(path(i))) } catch (e: Exception) { false }
+            if (absent) out.set(i)
+        }
+        return out
+    }
+
+    /** Replaces the set of files that are gone. */
+    fun setGone(now: BitSet) { gone = now }
+
+    /** [gone] comes apart, as a copy: the main thread may be changing this one's while it is written. */
+    fun write(out: DataOutputStream, gone: BitSet) {
+        check(sealed)
+        out.writeInt(count)
+        out.writeInt(dirs.size)
+        for (d in dirs) out.writeUTF(d)
+        out.writeInts(dirFlagArr)
+        // The names as raw bytes, so that they come back exactly.
+        out.writeInt(poolLen)
+        out.write(pool)
+        out.writeInts(nameOff)
+        out.writeInts(nameLen)
+        out.writeInts(dirOf)
+        out.writeInts(flags)
+        out.writeLongs(sizes)
+        out.writeLongs(mtimes)
+        out.writeBits(gone)
+    }
+
+    companion object {
+        /** What [write] wrote, as a sealed index. */
+        fun read(inp: DataInputStream): FileIndex {
+            val idx = FileIndex()
+            idx.count = inp.readInt()
+            repeat(inp.readInt()) { idx.dirs.add(inp.readUTF()) }
+            idx.dirFlagArr = inp.readInts()
+            idx.poolLen = inp.readInt()
+            idx.pool = ByteArray(idx.poolLen).also { inp.readFully(it) }
+            idx.nameOff = inp.readInts()
+            idx.nameLen = inp.readInts()
+            idx.dirOf = inp.readInts()
+            idx.flags = inp.readInts()
+            idx.sizes = inp.readLongs()
+            idx.mtimes = inp.readLongs()
+            idx.gone = inp.readBits()
+            idx.sealed = true
+            return idx
+        }
+    }
 }
 
 /** Sorts indices by a numeric key without allocating objects (packs key and index into a Long). */

@@ -16,6 +16,7 @@ interface Job {
     fun cancel()
 }
 
+/** Saved scans keep these flags: raise ScanStore.FORMAT when they change. */
 object Classifier {
     private val IMG = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp")
     private val VID = setOf("mp4", "3gp", "mkv", "mov", "webm", "avi", "m4v")
