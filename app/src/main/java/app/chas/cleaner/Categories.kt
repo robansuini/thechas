@@ -1,10 +1,13 @@
 package app.chas.cleaner
 
+import java.io.File
 import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.text.DecimalFormat
 import java.util.BitSet
 import java.util.Date
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 object Fmt {
     private val dec = DecimalFormat("0.#")
@@ -110,27 +113,90 @@ object Categories {
     }
 }
 
-/** Shared app state (survives screen changes). */
+/** Shared app state (survives screen changes). Main thread only. */
 object Store {
     var index: FileIndex? = null
     var batches: List<SnapBatch>? = null
-    /** Snaps made in this session: batch → file indices, so they can be restored in the index. */
-    val sessionSnaps = HashMap<Long, IntArray>()
     var scanMillis = 0L
+    /** When the scan was made, by the phone's clock. */
+    var scannedAt = 0L
+    /** The scan was loaded, not made in this process. */
+    var fromDisk = false
+    /** The saved scan was already asked for: once per process. */
+    var loadAsked = false
     var dups: DupResult? = null
     var memes: BitSet? = null
     var job: Job? = null
+    /** Jobs started so far: tells whether any ran in between. */
+    var jobsStarted = 0
     var restoredNeedsRescan = false
     /** The activity on screen: finished jobs report to it, not to the one that started them. */
     var ui: WeakReference<MainActivity>? = null
     /** A job that finished while no activity was alive; the next one runs it. */
     var pendingDone: (MainActivity.() -> Unit)? = null
 
+    private class Save(val dir: File, val scan: SavedScan, val gone: BitSet)
+    private val nextSave = AtomicReference<Save?>()
+    private val saver = Executors.newSingleThreadExecutor()
+
     fun reset(idx: FileIndex, millis: Long) {
         index = idx
         scanMillis = millis
+        scannedAt = System.currentTimeMillis()
+        fromDisk = false
         dups = null
         memes = null
         restoredNeedsRescan = false
+    }
+
+    /** Shows a loaded scan. False, changing nothing, if there is already an index or a job. */
+    fun restore(s: SavedScan): Boolean {
+        if (index != null || job != null) return false
+        index = s.index
+        dups = s.dups
+        memes = s.memes
+        scannedAt = s.scannedAt
+        fromDisk = true
+        return true
+    }
+
+    /**
+     * Writes the scan in the background; if several wait, only the last one is written. Does
+     * nothing until the analysis is whole: a cancelled one never replaces the last on disk.
+     */
+    fun save(dir: File) {
+        val scan = SavedScan(index ?: return, dups ?: return, memes ?: return, scannedAt)
+        val save = Save(dir, scan, scan.index.gone.clone() as BitSet)
+        // If one was still waiting, its turn writes this one instead.
+        if (nextSave.getAndSet(save) == null) saver.execute {
+            nextSave.getAndSet(null)?.let { ScanStore.save(it.dir, it.scan, it.gone) }
+        }
+    }
+
+    /**
+     * Returns the files at [paths] to the lists. False if some isn't in the index. Only looks
+     * among those that are gone: going through the whole index would hold up the main thread.
+     */
+    fun putBack(paths: Set<String>): Boolean {
+        val idx = index ?: return false
+        var found = 0
+        var i = idx.gone.nextSetBit(0)
+        while (i >= 0 && found < paths.size) {
+            if (idx.path(i) in paths) { idx.gone.clear(i); found++ }
+            i = idx.gone.nextSetBit(i + 1)
+        }
+        return found == paths.size
+    }
+
+    /**
+     * Takes the files a check found [missing] off the lists, and returns the rest to them.
+     * [before]: a copy of the files gone when the check began. False, changing nothing, if [idx]
+     * isn't the current scan, a job is running or the files gone changed meanwhile.
+     */
+    fun applyMissing(idx: FileIndex, before: BitSet, missing: BitSet): Boolean {
+        if (idx !== index || job != null || idx.gone != before) return false
+        // A set of its own, sized as seal() does.
+        idx.setGone(BitSet(maxOf(idx.count, 1)).apply { or(missing) })
+        return true
     }
 }

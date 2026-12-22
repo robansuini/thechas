@@ -61,6 +61,7 @@ want, and it does it in the open:
   WhatsApp databases or backups.
 - Duplicate copies are only snapped if their original still exists on disk at that moment, and
   neither has changed since the scan.
+- The last scan is kept in the app's private storage, so updates and restarts don't lose it. Uninstalling the app deletes it.
 - See [SECURITY.md](SECURITY.md) to report a problem.
 
 ## WhatsApp chats and groups

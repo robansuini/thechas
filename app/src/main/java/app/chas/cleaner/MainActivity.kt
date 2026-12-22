@@ -40,6 +40,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.lang.ref.WeakReference
 import java.text.NumberFormat
 import java.util.BitSet
@@ -70,6 +71,47 @@ class MainActivity : Activity() {
         const val SOURCE_URL = "https://github.com/robansuini/thechas"
         /** Main-thread handler no activity owns: job results survive the activity being recreated. */
         val UI = Handler(Looper.getMainLooper())
+        const val RETRY = 1000L
+
+        // From here on, nothing holds an activity: these outlive the one that started them.
+
+        fun onScreen(): MainActivity? = Store.ui?.get()?.takeUnless { it.isDestroyed }
+
+        /** Shows the loaded scan [s], and then checks it against the files in storage. */
+        fun showSaved(s: SavedScan, dir: File) {
+            if (!Store.restore(s)) {
+                // With no newer scan, only a job was in the way: an undo right after opening, say.
+                if (Store.index == null) UI.postDelayed({ showSaved(s, dir) }, RETRY)
+                return
+            }
+            onScreen()?.let { if (it.screen == HOME) it.showHome() }
+            checkMissing(s.index, dir)
+        }
+
+        /**
+         * Takes files that no longer exist off the lists of the scan [idx], and returns those that
+         * exist again. A check that overlaps a job is worthless, and is made again.
+         */
+        fun checkMissing(idx: FileIndex, dir: File) {
+            if (idx !== Store.index) return
+            if (Store.job != null) { UI.postDelayed({ checkMissing(idx, dir) }, RETRY); return }
+            val before = idx.gone.clone() as BitSet
+            val jobs = Store.jobsStarted
+            Thread {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                val missing = idx.missing()
+                UI.post {
+                    // Jobs are counted because a snap and its undo leave the same files gone as before,
+                    // but the check may have looked in between.
+                    if (jobs != Store.jobsStarted || !Store.applyMissing(idx, before, missing)) {
+                        UI.postDelayed({ checkMissing(idx, dir) }, RETRY)
+                    } else if (missing != before) {
+                        onScreen()?.goneChanged()
+                        Store.save(dir)
+                    }
+                }
+            }.start()
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -148,6 +190,17 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Brings back the scan of the last session. */
+    private fun loadScan() {
+        if (Store.loadAsked || Store.index != null || Store.job != null) return
+        Store.loadAsked = true
+        val dir = filesDir
+        Thread {
+            val saved = ScanStore.load(dir)
+            if (saved != null) UI.post { showSaved(saved, dir) }
+        }.start()
+    }
+
     override fun onDestroy() {
         if (Store.ui?.get() === this) Store.ui = null
         main.removeCallbacksAndMessages(null)
@@ -170,7 +223,7 @@ class MainActivity : Activity() {
         // Android can stack two of these: jobs report to the one on screen, also after the other closes.
         Store.ui = WeakReference(this)
         val allowed = Environment.isExternalStorageManager()
-        if (allowed) autoSweep()
+        if (allowed) { autoSweep(); loadScan() }
         if (!allowed) showPermission()
         else if (screen == PERM || screen == HOME) showHome()
         else if (screen == LIST) {
@@ -342,6 +395,7 @@ class MainActivity : Activity() {
     private fun <T> runJob(job: Job, fx: Int, work: () -> T?, done: MainActivity.(T?) -> Unit) {
         if (Store.job != null) { toast(str(R.string.busy)); return }
         Store.job = job
+        Store.jobsStarted++
         if (fx != FX_NONE) {
             dust?.let { root.removeView(it) }   // one that is still fading
             val dv = DustView(this, fx == FX_REVERSE)
@@ -358,7 +412,7 @@ class MainActivity : Activity() {
             UI.postDelayed({
                 Store.job = null
                 val complete: MainActivity.() -> Unit = { endJob(); done(this, r) }
-                val a = Store.ui?.get()?.takeUnless { it.isDestroyed }
+                val a = onScreen()
                 if (a != null) complete(a) else Store.pendingDone = complete
             }, if (fx != FX_NONE) wait.coerceAtLeast(0) else 0)
         }.start()
@@ -407,7 +461,6 @@ class MainActivity : Activity() {
         runJob(sc, FX_NONE, { sc.run() }) { idx ->
             if (idx != null && !sc.cancelled) {
                 Store.reset(idx, SystemClock.elapsedRealtime() - t0)
-                Store.sessionSnaps.clear()
                 thumbs.clear()
                 if (screen == LIST) {   // it lists the previous scan
                     previewDialog?.dismiss()
@@ -422,22 +475,25 @@ class MainActivity : Activity() {
 
     private fun startDups() {
         val idx = Store.index ?: return
-        val df = DupFinder(idx)
-        runJob(df, FX_NONE, { df.run() }) { r ->
-            if (r != null) { Store.dups = r; startMemes() }
+        val prints = Prints(filesDir)
+        val df = DupFinder(idx, prints)
+        runJob(df, FX_NONE, { prints.load(); df.run() }) { r ->
+            if (r != null) { Store.dups = r; startMemes(prints) }
             else if (screen == HOME) showHome()
         }
         if (screen == HOME) showHome()
     }
 
-    private fun startMemes() {
+    private fun startMemes(prints: Prints) {
         val idx = Store.index ?: return
         val b = windowManager.currentWindowMetrics.bounds
         val screenRatio = maxOf(b.width(), b.height()).toDouble() / maxOf(1, minOf(b.width(), b.height()))
-        val mf = MemeFinder(idx, Store.dups, screenRatio)
-        runJob(mf, FX_NONE, { mf.run() }) { r ->
+        val mf = MemeFinder(idx, Store.dups, screenRatio, prints)
+        // An analysis cut short didn't ask for every fingerprint: saving it would lose the others.
+        runJob(mf, FX_NONE, { mf.run()?.also { prints.save() } }) { r ->
             if (r != null) Store.memes = r
             if (screen == HOME) showHome()
+            Store.save(filesDir)
         }
         if (screen == HOME) showHome()
     }
@@ -454,19 +510,29 @@ class MainActivity : Activity() {
         val job = Snapper(idx, ids, volumes(), label, now(), survivor)
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.moved) idx.gone.set(i)
-            if (job.ok > 0) Store.sessionSnaps[job.batchId] = job.moved.toIntArray()
             dustChanged()
             scanMedia(job.removedPaths)
             if (screen == LIST) dropGoneRows()
             refresh()
-            var msg = many(R.plurals.snap_done, job.ok, Fmt.size(job.bytes))
-            if (job.failed > 0) msg += "\n" + str(R.string.not_moved, nf.format(job.failed))
-            if (job.changed > 0) msg += "\n" + many(R.plurals.left_changed, job.changed)
-            if (job.ok > 0) showSnack(msg) {
-                reverse(SnapBatch(job.batchId, label, job.ok, job.bytes))
-            } else toast(msg)
+            val lines = ArrayList<String>()
+            if (job.failed > 0) lines.add(str(R.string.not_moved, nf.format(job.failed)))
+            if (job.changed > 0) lines.add(many(R.plurals.left_changed, job.changed))
+            if (job.ok > 0 || lines.isEmpty()) lines.add(0, many(R.plurals.snap_done, job.ok, Fmt.size(job.bytes)))
+            val undo = { reverse(SnapBatch(job.batchId, label, job.ok, job.bytes)) }
+            showSnack(lines.joinToString("\n"), undo.takeIf { job.ok > 0 })
             loadBatches()
+            Store.save(filesDir)
         }
+    }
+
+    /** Updates the screen after a check changed which files are gone. */
+    private fun goneChanged() {
+        if (screen == HOME) showHome()
+        if (screen != LIST) return
+        val hadRows = listIds.isNotEmpty()
+        dropGoneRows()
+        // The same list view, so that the scroll stays.
+        if (hadRows && listIds.isNotEmpty()) { adapter?.notifyDataSetChanged(); updateSelInfo() } else showList()
     }
 
     /** Takes files that are no longer there off the list. Returns true if there were any. */
@@ -485,17 +551,8 @@ class MainActivity : Activity() {
         runJob(job, FX_REVERSE, { job.run() }) { pairs ->
             dropSnack()   // its undo may be for this snap
             val back = pairs ?: emptyList()
-            val idx = Store.index
-            val ids = Store.sessionSnaps.remove(batch.id)
-            var unlisted = false   // back, but the lists of this scan don't have them
-            if (idx != null) {
-                val byPath = HashMap<String, Int>()
-                for (i in ids ?: IntArray(0)) byPath[idx.path(i)] = i
-                for ((_, dst) in back) {
-                    val i = byPath[dst]
-                    if (i != null) idx.gone.clear(i) else unlisted = true
-                }
-            }
+            // Back, but the lists of this scan don't have them
+            val unlisted = Store.index != null && !Store.putBack(back.mapTo(HashSet()) { it.second })
             if (unlisted) Store.restoredNeedsRescan = true
             scanMedia(back.map { it.second })
             dustChanged()
@@ -506,6 +563,7 @@ class MainActivity : Activity() {
                 (if (back.any { it.first != it.second }) "\n" + str(R.string.reversed_renamed) else "") +
                 if (unlisted) "\n" + str(R.string.reversed_rescan) else "")
             loadBatches()
+            Store.save(filesDir)
         }
     }
 
@@ -516,7 +574,6 @@ class MainActivity : Activity() {
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             dropSnack()
             dustChanged()
-            Store.sessionSnaps.clear()
             toast(str(R.string.dust_swept, Fmt.size(job.bytes)))
             refresh()
             loadBatches()
@@ -529,9 +586,10 @@ class MainActivity : Activity() {
         runJob(job, FX_SNAP, { job.run(); job }) { _ ->
             for (i in job.removed) idx.gone.set(i)
             scanMedia(job.removedPaths)
-            toast(str(R.string.systrash_done, Fmt.size(job.bytes)) +
-                if (job.changed > 0) "\n" + many(R.plurals.left_changed, job.changed) else "")
             refresh()
+            val msg = str(R.string.systrash_done, Fmt.size(job.bytes))
+            if (job.changed > 0) showSnack(msg + "\n" + many(R.plurals.left_changed, job.changed), null) else toast(msg)
+            Store.save(filesDir)
         }
     }
 
@@ -550,16 +608,19 @@ class MainActivity : Activity() {
         snack = null
     }
 
-    /** Bottom notice with undo, which hides itself. It survives screen refreshes while showing. */
-    private fun showSnack(msg: String, onUndo: () -> Unit) {
+    /**
+     * Bottom notice, which hides itself, with undo if [onUndo] is given. It survives screen
+     * refreshes while showing. For texts longer than the two lines Android 12+ leaves in a toast.
+     */
+    private fun showSnack(msg: String, onUndo: (() -> Unit)?) {
         dropSnack()
         val bar = hbox().apply {
             background = rounded(Pal.CARD2, dpf(18f), Pal.STROKE, dp(1))
-            setPadding(dp(16), dp(12), dp(10), dp(12))
+            setPadding(dp(16), dp(12), if (onUndo != null) dp(10) else dp(16), dp(12))
             elevation = dpf(12f)
         }
         bar.addView(tv(msg, 14f), lp(0, WRAP, 1f))
-        bar.addView(pill(str(R.string.undo), Pal.VIOLET) {
+        if (onUndo != null) bar.addView(pill(str(R.string.undo), Pal.VIOLET) {
             (bar.parent as? ViewGroup)?.removeView(bar)
             onUndo()
         })
@@ -627,8 +688,10 @@ class MainActivity : Activity() {
             var alive = 0
             var bytes = 0L
             for (i in 0 until idx.count) if (idx.alive(i)) { alive++; bytes += idx.sizes[i] }
-            if (!analyzing) col.addView(tv(str(R.string.scanned_summary, nf.format(alive), Fmt.size(bytes),
-                "%.1f".format(Store.scanMillis / 1000.0)), 12f, Pal.MUTED).apply { setPadding(dp(6), 0, dp(6), 0) })
+            val summary = if (Store.fromDisk) str(R.string.scanned_summary_ago, nf.format(alive), Fmt.size(bytes),
+                DateUtils.getRelativeTimeSpanString(Store.scannedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS))
+            else str(R.string.scanned_summary, nf.format(alive), Fmt.size(bytes), "%.1f".format(Store.scanMillis / 1000.0))
+            if (!analyzing) col.addView(tv(summary, 12f, Pal.MUTED).apply { setPadding(dp(6), 0, dp(6), 0) })
             if (Store.restoredNeedsRescan) col.addView(tv(str(R.string.reversed_rescan), 13f, Pal.DUST).apply { setPadding(dp(6), dp(6), dp(6), 0) })
 
             val ages = ageChips()
