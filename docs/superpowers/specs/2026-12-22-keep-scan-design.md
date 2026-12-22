@@ -49,7 +49,9 @@ background or a reboot all lose it, and the user has to scan again.
   previous one intact. It is saved when an analysis ends and after each snap, reverse snap or
   system trash emptying.
 - **Fingerprints:** `prints.bin`, with what was read from each file (partial and full hash; image
-  shape and look), filed by path, size and date. Only loaded while analyzing.
+  shape and look), filed by path, size, date and the system's own change time (ctime). Apps can
+  set a file's date but not its ctime, so a file rewritten with its old date is read again. If the
+  ctime can't be read, the file is always read. Only loaded while analyzing.
 - **On opening:** load, show, and check in the background which files exist. A file that exists
   again (undone snap, SD card back in) returns to the lists.
 - **Before snapping or emptying:** size and date must match the scan. If not, the file stays and
@@ -59,4 +61,6 @@ background or a reboot all lose it, and the user has to scan again.
 
 - A changed file stays on the list until the next scan; only missing ones leave it.
 - If saving fails, nothing is shown: the app works as it does today.
+- When something stayed or couldn't be moved, the result shows in the app's own notice bar: Android
+  12+ cuts toasts to two lines.
 - A scan from this session still says "scanned in 3.8 s"; a loaded one says "scanned 2 days ago".
