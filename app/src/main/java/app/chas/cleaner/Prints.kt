@@ -4,13 +4,28 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Paths
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 
 /** What the header of an image says, and whether it is [tooBigToDecode]. */
 class Shape(val w: Int, val h: Int, val tooBig: Boolean)
 
-/** What was read from each file, by path, size and date. [dir] null: memory only. One thread at a time. */
-class Prints(private val dir: File? = null) {
+/**
+ * What was read from each file, by path, size, date and change time. [dir] null: memory only.
+ * One thread at a time.
+ *
+ * The date alone is not enough: sync and restore tools rewrite a file and put its old date back,
+ * and a stale fingerprint would call it a duplicate of what it no longer holds. Apps can't set
+ * the change time (ctime).
+ *
+ * Nothing is remembered outside the folder [within] ("": anywhere), meant to be the phone's own
+ * storage: FAT and exFAT, on most cards and USB drives, derive the change time from the date,
+ * which an app can set.
+ */
+class Prints(private val dir: File? = null, private val within: String = "") {
     /** Two longs, not the path: tens of thousands of them must fit easily in memory. */
     data class Key(val a: Long, val b: Long)
 
@@ -22,23 +37,30 @@ class Prints(private val dir: File? = null) {
         var asked = false   // since load(): the others are not saved
     }
 
-    private val map = HashMap<Key, Entry>()
+    private var map = HashMap<Key, Entry>()
     private val md = MessageDigest.getInstance("SHA-256")
 
-    fun key(path: String, size: Long, mtime: Long): Key {
-        // Size and date first, with a fixed length: they can't run into the path.
-        md.update(ByteBuffer.allocate(16).putLong(size).putLong(mtime).array())
+    /** Null outside [within] or with no change time. Ask before reading the content, so a later change reads anew. */
+    fun key(path: String, size: Long, mtime: Long): Key? {
+        if (within.isNotEmpty() && !path.startsWith("$within/")) return null
+        val ctime = try {
+            Files.getAttribute(Paths.get(path), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime
+        } catch (e: Exception) { return null }
+        val t = ctime.toInstant()
+        // The numbers first, with a fixed length: they can't run into the path.
+        md.update(ByteBuffer.allocate(32).putLong(size).putLong(mtime).putLong(t.epochSecond).putLong(t.nano.toLong()).array())
         val d = ByteBuffer.wrap(md.digest(path.toByteArray(Charsets.UTF_8)))
         return Key(d.long, d.long)
     }
 
-    fun partial(k: Key, read: () -> ByteArray?): ByteArray? = known(k, { it.partial }, { e, v -> e.partial = v }, read)
-    fun full(k: Key, read: () -> ByteArray?): ByteArray? = known(k, { it.full }, { e, v -> e.full = v }, read)
-    fun shape(k: Key, read: () -> Shape?): Shape? = known(k, { it.shape }, { e, v -> e.shape = v }, read)
-    fun look(k: Key, read: () -> Int?): Int? = known(k, { it.look }, { e, v -> e.look = v }, read)
+    fun partial(k: Key?, read: () -> ByteArray?): ByteArray? = known(k, { it.partial }, { e, v -> e.partial = v }, read)
+    fun full(k: Key?, read: () -> ByteArray?): ByteArray? = known(k, { it.full }, { e, v -> e.full = v }, read)
+    fun shape(k: Key?, read: () -> Shape?): Shape? = known(k, { it.shape }, { e, v -> e.shape = v }, read)
+    fun look(k: Key?, read: () -> Int?): Int? = known(k, { it.look }, { e, v -> e.look = v }, read)
 
-    /** The known value, or else what [read] gives, remembered unless it is null. */
-    private fun <T : Any> known(k: Key, get: (Entry) -> T?, set: (Entry, T) -> Unit, read: () -> T?): T? {
+    /** The known value, or else what [read] gives, remembered unless it is null or there is no key. */
+    private fun <T : Any> known(k: Key?, get: (Entry) -> T?, set: (Entry, T) -> Unit, read: () -> T?): T? {
+        if (k == null) return read()
         val e = map[k]
         e?.asked = true
         if (e != null) get(e)?.let { return it }
@@ -50,13 +72,11 @@ class Prints(private val dir: File? = null) {
     /** From [FILE]; leaves it empty if absent or damaged. */
     fun load() {
         val d = dir ?: return
-        map.clear()
-        val read = readChecked(d, FILE, FORMAT) { inp ->
+        map = readChecked(d, FILE, FORMAT) { inp ->
             HashMap<Key, Entry>().apply {
                 repeat(inp.readInt()) { put(Key(inp.readLong(), inp.readLong()), readEntry(inp)) }
             }
-        }
-        if (read != null) map.putAll(read)
+        } ?: HashMap()
     }
 
     /** Only what was asked for since load(), so deleted files drop out. False if nothing was written. */

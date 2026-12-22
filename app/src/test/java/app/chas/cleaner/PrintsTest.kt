@@ -3,11 +3,14 @@ package app.chas.cleaner
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.RandomAccessFile
 
 class PrintsTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -19,6 +22,8 @@ class PrintsTest {
     private fun file(name: String, fill: Char, mtime: Long = 1_000_000L) =
         File(tmp.root, name).apply { writeText(fill.toString().repeat(100 * 1024)); assertTrue(setLastModified(mtime)) }
 
+    private fun Prints.keyOf(f: File) = key(f.path, f.length(), f.lastModified())
+
     private fun index(vararg files: File, flags: Int = 0): FileIndex {
         val idx = FileIndex()
         val d = idx.addDir(tmp.root.absolutePath, 0)
@@ -28,8 +33,9 @@ class PrintsTest {
     }
 
     @Test fun whatWasReadIsNotReadAgain() {
+        val f = file("a", 'x')
         val prints = Prints(tmp.root)
-        val k = prints.key("/a", 1, 2)
+        val k = prints.keyOf(f)
         prints.partial(k) { byteArrayOf(1, 2) }
         prints.full(k) { byteArrayOf(3) }
         prints.shape(k) { Shape(640, 480, true) }
@@ -37,7 +43,7 @@ class PrintsTest {
         assertTrue(prints.save())
 
         val again = loaded()
-        val same = again.key("/a", 1, 2)
+        val same = again.keyOf(f)
         assertArrayEquals(byteArrayOf(1, 2), again.partial(same) { notRead() })
         assertArrayEquals(byteArrayOf(3), again.full(same) { notRead() })
         val s = again.shape(same) { notRead() }!!
@@ -47,27 +53,58 @@ class PrintsTest {
 
     @Test fun aFailedReadIsTriedAgain() {
         val prints = Prints()
-        val k = prints.key("/a", 1, 2)
-        assertEquals(null, prints.full(k) { null })
+        val k = prints.keyOf(file("a", 'x'))
+        assertNull(prints.full(k) { null })
         assertArrayEquals(byteArrayOf(7), prints.full(k) { byteArrayOf(7) })
     }
 
+    @Test fun aFileThatIsNotThereHasNoKey() {
+        val prints = Prints()
+        val k = prints.key(File(tmp.root, "gone").path, 1, 2)
+        assertNull(k)
+        assertEquals(1, prints.look(k) { 1 })
+        assertEquals(2, prints.look(k) { 2 })
+    }
+
+    @Test fun onlyFilesInsideTheGivenFolderHaveAKey() {
+        val inside = File(tmp.newFolder("0"), "a").apply { writeText("x") }
+        val sibling = File(tmp.newFolder("01"), "a").apply { writeText("x") }
+        val prints = Prints(within = inside.parent!!)
+        assertNotNull(prints.keyOf(inside))
+        assertNull(prints.keyOf(sibling))
+    }
+
     @Test fun filesNoLongerThereAreForgotten() {
+        val a = file("a", 'x')
+        val b = file("b", 'x')
         val prints = Prints(tmp.root)
-        prints.look(prints.key("/a", 1, 2)) { 1 }
-        prints.look(prints.key("/b", 1, 2)) { 2 }
+        prints.look(prints.keyOf(a)) { 1 }
+        prints.look(prints.keyOf(b)) { 2 }
         prints.save()
 
         val second = loaded()
-        assertEquals(1, second.look(second.key("/a", 1, 2)) { notRead() })
+        assertEquals(1, second.look(second.keyOf(a)) { notRead() })
         second.save()
 
         val third = loaded()
-        assertEquals(1, third.look(third.key("/a", 1, 2)) { notRead() })
-        assertEquals(3, third.look(third.key("/b", 1, 2)) { 3 })
+        assertEquals(1, third.look(third.keyOf(a)) { notRead() })
+        assertEquals(3, third.look(third.keyOf(b)) { 3 })
     }
 
     @Test fun aRescanFindsTheSameDuplicatesWithoutReading() {
+        // Different bytes, but the same fingerprints already known: only reading would tell them apart.
+        val idx = index(file("a", 'x'), file("b", 'y'))
+        val prints = Prints()
+        for (i in 0 until idx.count) {
+            val k = prints.key(idx.path(i), idx.sizes[i], idx.mtimes[i])
+            prints.partial(k) { byteArrayOf(1) }
+            prints.full(k) { byteArrayOf(2) }
+        }
+        assertEquals(1, DupFinder(idx, prints).run()!!.groups)
+        assertEquals(0, DupFinder(idx).run()!!.groups)
+    }
+
+    @Test fun aFileRewrittenWithItsOldDateIsReadAgain() {
         val a = file("a", 'x')
         val b = file("b", 'x')
         val idx = index(a, b)
@@ -75,10 +112,23 @@ class PrintsTest {
         assertEquals(1, DupFinder(idx, prints).run()!!.groups)
         prints.save()
 
-        file("a", 'y')
-        file("b", 'z')
-        assertEquals(1, DupFinder(idx, loaded()).run()!!.groups)
-        assertEquals(0, DupFinder(idx).run()!!.groups)
+        file("b", 'y')   // same size, and the date is put back
+        assertEquals(0, DupFinder(idx, loaded()).run()!!.groups)
+    }
+
+    @Test fun aCancelledReadIsNotRemembered() {
+        // Large (sparse) files, so that it is cancelled during the first full read.
+        val files = listOf("a", "b").map { n ->
+            File(tmp.root, n).also { f -> RandomAccessFile(f, "rw").use { it.setLength(1L shl 30) } }
+        }
+        val prints = Prints()
+        val finder = DupFinder(index(*files.toTypedArray()), prints)
+        Thread { Thread.sleep(100); finder.cancel() }.start()
+        assertNull(finder.run())
+
+        val k = prints.keyOf(files[0])
+        assertTrue(prints.partial(k) { null } != null)   // it had got past the partial fingerprints
+        assertArrayEquals(byteArrayOf(9), prints.full(k) { byteArrayOf(9) })
     }
 
     @Test fun aReplacedFileIsReadAgain() {
@@ -98,7 +148,18 @@ class PrintsTest {
         // BitmapFactory is a stub here: only an image whose shape is already known can be scored.
         assertFalse(MemeFinder(idx, null, 2.0).run()!!.get(0))
         val prints = Prints()
-        prints.shape(prints.key(idx.path(0), idx.sizes[0], idx.mtimes[0])) { Shape(500, 500, false) }
+        prints.shape(prints.keyOf(f)) { Shape(500, 500, false) }
+        assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))
+    }
+
+    @Test fun aKnownLookIsUsedAndAFailedOneIsNotRemembered() {
+        val f = file("IMG.jpg", 'x')
+        val idx = index(f, flags = F.K_IMAGE or F.WA or F.WA_IMAGES)
+        val prints = Prints()
+        val k = prints.keyOf(f)
+        prints.shape(k) { Shape(1400, 1000, false) }   // unclear by its shape and size: needs a look
+        assertFalse(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))   // the stub can't decode it
+        assertEquals(2, prints.look(k) { 2 })
         assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))
     }
 }

@@ -51,7 +51,8 @@ background or a reboot all lose it, and the user has to scan again.
 - **Fingerprints:** `prints.bin`, with what was read from each file (partial and full hash; image
   shape and look), filed by path, size, date and the system's own change time (ctime). Apps can
   set a file's date but not its ctime, so a file rewritten with its old date is read again. If the
-  ctime can't be read, the file is always read. Only loaded while analyzing.
+  ctime can't be read, the file is always read; so are files on SD cards and USB drives, whose usual
+  formats (FAT, exFAT) take the ctime from the date an app can set. Only loaded while analyzing.
 - **On opening:** load, show, and check in the background which files exist. A file that exists
   again (undone snap, SD card back in) returns to the lists.
 - **Before snapping or emptying:** size and date must match the scan. If not, the file stays and
