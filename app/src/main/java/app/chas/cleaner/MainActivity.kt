@@ -475,7 +475,7 @@ class MainActivity : Activity() {
 
     private fun startDups() {
         val idx = Store.index ?: return
-        val prints = Prints(filesDir)
+        val prints = Prints(filesDir, Environment.getExternalStorageDirectory().path)
         val df = DupFinder(idx, prints)
         runJob(df, FX_NONE, { prints.load(); df.run() }) { r ->
             if (r != null) { Store.dups = r; startMemes(prints) }
