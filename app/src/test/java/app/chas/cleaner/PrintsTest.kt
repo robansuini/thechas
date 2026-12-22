@@ -3,6 +3,7 @@ package app.chas.cleaner
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -63,6 +64,14 @@ class PrintsTest {
         assertNull(k)
         assertEquals(1, prints.look(k) { 1 })
         assertEquals(2, prints.look(k) { 2 })
+    }
+
+    @Test fun onlyFilesInsideTheGivenFolderHaveAKey() {
+        val inside = File(tmp.newFolder("0"), "a").apply { writeText("x") }
+        val sibling = File(tmp.newFolder("01"), "a").apply { writeText("x") }
+        val prints = Prints(within = inside.parent!!)
+        assertNotNull(prints.keyOf(inside))
+        assertNull(prints.keyOf(sibling))
     }
 
     @Test fun filesNoLongerThereAreForgotten() {

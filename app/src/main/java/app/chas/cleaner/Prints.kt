@@ -20,8 +20,12 @@ class Shape(val w: Int, val h: Int, val tooBig: Boolean)
  * The date alone is not enough: sync and restore tools rewrite a file and put its old date back,
  * and a stale fingerprint would call it a duplicate of what it no longer holds. Apps can't set
  * the change time (ctime).
+ *
+ * Nothing is remembered outside the folder [within] ("": anywhere), meant to be the phone's own
+ * storage: FAT and exFAT, on most cards and USB drives, derive the change time from the date,
+ * which an app can set.
  */
-class Prints(private val dir: File? = null) {
+class Prints(private val dir: File? = null, private val within: String = "") {
     /** Two longs, not the path: tens of thousands of them must fit easily in memory. */
     data class Key(val a: Long, val b: Long)
 
@@ -36,8 +40,9 @@ class Prints(private val dir: File? = null) {
     private var map = HashMap<Key, Entry>()
     private val md = MessageDigest.getInstance("SHA-256")
 
-    /** Null if the change time can't be read. Ask before reading the content: a later change then reads anew. */
+    /** Null outside [within] or with no change time. Ask before reading the content, so a later change reads anew. */
     fun key(path: String, size: Long, mtime: Long): Key? {
+        if (within.isNotEmpty() && !path.startsWith("$within/")) return null
         val ctime = try {
             Files.getAttribute(Paths.get(path), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime
         } catch (e: Exception) { return null }
