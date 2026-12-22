@@ -49,8 +49,9 @@ class DupResult(
  * 1) same size (free, it is already in the index),
  * 2) partial fingerprint: first and last 32 KB,
  * 3) full SHA-256 hash, only for files still tied.
+ * Fingerprints already in [prints] are not read from storage again.
  */
-class DupFinder(private val idx: FileIndex) : Job {
+class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints()) : Job {
     @Volatile private var cancelled = false
     @Volatile private var phase = R.string.phase_prepare
     @Volatile private var done = 0
@@ -76,7 +77,7 @@ class DupFinder(private val idx: FileIndex) : Job {
         return true
     }
 
-    private fun partial(path: String, size: Long): ByteArray? = try {
+    private fun readPartial(path: String, size: Long): ByteArray? = try {
         md.reset()
         RandomAccessFile(path, "r").use { raf ->
             if (raf.length() != size) return null   // changed since the scan
@@ -91,7 +92,7 @@ class DupFinder(private val idx: FileIndex) : Job {
         md.digest()
     } catch (e: Exception) { null }
 
-    private fun full(path: String, size: Long): ByteArray? = try {
+    private fun readFull(path: String, size: Long): ByteArray? = try {
         md.reset()
         var total = 0L
         FileInputStream(path).use { s ->
@@ -105,6 +106,18 @@ class DupFinder(private val idx: FileIndex) : Job {
         }
         if (total != size) null else md.digest()   // changed since the scan
     } catch (e: Exception) { null }
+
+    private fun partial(i: Int): ByteArray? {
+        val path = idx.path(i)
+        val size = idx.sizes[i]
+        return prints.partial(prints.key(path, size, idx.mtimes[i])) { readPartial(path, size) }
+    }
+
+    private fun full(i: Int): ByteArray? {
+        val path = idx.path(i)
+        val size = idx.sizes[i]
+        return prints.full(prints.key(path, size, idx.mtimes[i])) { readFull(path, size) }
+    }
 
     private fun key(d: ByteArray): String = d.joinToString("") { "%02x".format(it) }
 
@@ -161,8 +174,7 @@ class DupFinder(private val idx: FileIndex) : Job {
         val partialGroups = ArrayList<IntArray>()
         for (g in sameSize) {
             if (cancelled) return null
-            val size = idx.sizes[g[0]]
-            partialGroups.addAll(groupBy(g) { partial(idx.path(it), size) })
+            partialGroups.addAll(groupBy(g) { partial(it) })
         }
 
         // 3) full hash only where the partial fingerprint doesn't cover the whole file
@@ -173,7 +185,7 @@ class DupFinder(private val idx: FileIndex) : Job {
         for (g in partialGroups) {
             if (cancelled) return null
             if (idx.sizes[g[0]] <= 64 * 1024) finalGroups.add(g)
-            else finalGroups.addAll(groupBy(g) { full(idx.path(it), idx.sizes[it]) })
+            else finalGroups.addAll(groupBy(g) { full(it) })
         }
 
         // Cancelled during the last group: the result would lack it, and look complete.

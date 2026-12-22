@@ -19,11 +19,13 @@ import java.util.BitSet
  * Only images that are still unclear get one quick look at a tiny preview (about 64 px),
  * checking for large flat areas, few colors and caption bands at the top or bottom.
  * Stickers and GIFs always count.
+ * Headers and looks already in [prints] are not read from storage again.
  */
 class MemeFinder(
     private val idx: FileIndex,
     private val dups: DupResult?,
     private val screenRatio: Double,
+    private val prints: Prints = Prints(),
 ) : Job {
     @Volatile private var cancelled = false
     @Volatile private var done = 0
@@ -74,11 +76,10 @@ class MemeFinder(
             done++
             val size = idx.sizes[i]
             if (F.kind(idx.flags[i]) == F.K_GIF || size < 60 * 1024) { out.set(i); continue }
-            opts.outWidth = 0; opts.outHeight = 0
-            try { BitmapFactory.decodeFile(idx.path(i), opts) } catch (e: Throwable) { continue }
-            val w = opts.outWidth
-            val h = opts.outHeight
-            if (w <= 0 || h <= 0) continue
+            val key = prints.key(idx.path(i), size, idx.mtimes[i])
+            val shape = prints.shape(key) { header(i, opts) } ?: continue
+            val w = shape.w
+            val h = shape.h
 
             val maxD = maxOf(w, h)
             val ratio = maxD.toDouble() / minOf(w, h)
@@ -95,24 +96,33 @@ class MemeFinder(
             if (bpp > 0.14) score -= 1                                      // photo-like detail
             if (cameraShape && maxD >= 1500) score -= 2                     // how WhatsApp sends camera photos
 
-            if (score in 0..1 && !tooBigToDecode(opts.outMimeType, w, h)) score += look(i, maxD, px)   // unclear: one quick look
+            if (score in 0..1 && !shape.tooBig) score += prints.look(key) { look(i, maxD, px) } ?: 0   // unclear: one quick look
             if (score >= 2) out.set(i)
         }
         return out
     }
 
+    /** Size of the image from its header only, or null if it can't be read. */
+    private fun header(i: Int, opts: BitmapFactory.Options): Shape? {
+        opts.outWidth = 0; opts.outHeight = 0
+        try { BitmapFactory.decodeFile(idx.path(i), opts) } catch (e: Throwable) { return null }
+        val w = opts.outWidth
+        val h = opts.outHeight
+        return if (w <= 0 || h <= 0) null else Shape(w, h, tooBigToDecode(opts.outMimeType, w, h))
+    }
+
     /**
      * Decodes a preview of 64 to 127 px and scores it: +2 for large flat areas or caption bands,
-     * +1 for very few colors, -1 for a busy, photo-like picture.
+     * +1 for very few colors, -1 for a busy, photo-like picture. Null if it can't be decoded.
      */
-    private fun look(i: Int, maxD: Int, px: IntArray): Int {
+    private fun look(i: Int, maxD: Int, px: IntArray): Int? {
         var sample = 1
         while (maxD / (sample * 2) >= 64) sample *= 2
         val o = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        val bmp = try { BitmapFactory.decodeFile(idx.path(i), o) } catch (e: Throwable) { null } ?: return 0
+        val bmp = try { BitmapFactory.decodeFile(idx.path(i), o) } catch (e: Throwable) { null } ?: return null
         try {
             val w = minOf(bmp.width, 128)
             val h = minOf(bmp.height, 128)
