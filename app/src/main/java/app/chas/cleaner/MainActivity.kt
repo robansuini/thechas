@@ -116,6 +116,11 @@ class MainActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
     private val nf: NumberFormat = NumberFormat.getIntegerInstance()
+    /**
+     * Where the scan and the fingerprints are kept. They hold file names, and allowBackup="false"
+     * doesn't stop transfers to another phone since Android 12: only this folder is never copied.
+     */
+    private val scanDir: File get() = noBackupFilesDir
     private lateinit var thumbs: Thumbs
     /** Whole window: holds the screen and, during a snap, the dust layer above it. */
     private lateinit var root: FrameLayout
@@ -194,7 +199,7 @@ class MainActivity : Activity() {
     private fun loadScan() {
         if (Store.loadAsked || Store.index != null || Store.job != null) return
         Store.loadAsked = true
-        val dir = filesDir
+        val dir = scanDir
         Thread {
             val saved = ScanStore.load(dir)
             if (saved != null) UI.post { showSaved(saved, dir) }
@@ -475,7 +480,7 @@ class MainActivity : Activity() {
 
     private fun startDups() {
         val idx = Store.index ?: return
-        val prints = Prints(filesDir, Environment.getExternalStorageDirectory().path)
+        val prints = Prints(scanDir, Environment.getExternalStorageDirectory().path)
         val df = DupFinder(idx, prints)
         runJob(df, FX_NONE, { prints.load(); df.run() }) { r ->
             if (r != null) { Store.dups = r; startMemes(prints) }
@@ -493,7 +498,7 @@ class MainActivity : Activity() {
         runJob(mf, FX_NONE, { mf.run()?.also { prints.save() } }) { r ->
             if (r != null) Store.memes = r
             if (screen == HOME) showHome()
-            Store.save(filesDir)
+            Store.save(scanDir)
         }
         if (screen == HOME) showHome()
     }
@@ -521,7 +526,7 @@ class MainActivity : Activity() {
             val undo = { reverse(SnapBatch(job.batchId, label, job.ok, job.bytes)) }
             showSnack(lines.joinToString("\n"), undo.takeIf { job.ok > 0 })
             loadBatches()
-            Store.save(filesDir)
+            Store.save(scanDir)
         }
     }
 
@@ -564,7 +569,7 @@ class MainActivity : Activity() {
                 (if (back.any { it.first != it.second }) "\n" + str(R.string.reversed_renamed) else "") +
                 if (unlisted) "\n" + str(R.string.reversed_rescan) else "")
             loadBatches()
-            Store.save(filesDir)
+            Store.save(scanDir)
         }
     }
 
@@ -590,7 +595,7 @@ class MainActivity : Activity() {
             refresh()
             val msg = str(R.string.systrash_done, Fmt.size(job.bytes))
             if (job.changed > 0) showSnack(msg + "\n" + many(R.plurals.left_changed, job.changed), null) else toast(msg)
-            Store.save(filesDir)
+            Store.save(scanDir)
         }
     }
 
