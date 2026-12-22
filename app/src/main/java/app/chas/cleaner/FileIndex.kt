@@ -190,7 +190,8 @@ class FileIndex {
             idx.flags = inp.readInts()
             idx.sizes = inp.readLongs()
             idx.mtimes = inp.readLongs()
-            idx.gone = inp.readBits()
+            // Sized as seal() does, so that marking a file never moves it under a background reader.
+            idx.gone = BitSet(maxOf(idx.count, 1)).apply { or(inp.readBits()) }
             idx.sealed = true
             return idx
         }

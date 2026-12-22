@@ -22,11 +22,13 @@ fun writeChecked(dir: File, name: String, format: Int, body: (DataOutputStream) 
     val tmp = File(dir, "$name.tmp")
     return try {
         FileOutputStream(tmp).use { file ->
-            val sum = CheckedOutputStream(BufferedOutputStream(file, 64 * 1024), CRC32())
-            val out = DataOutputStream(sum)
+            // The buffer goes first: adding to the checksum byte by byte is slow on Android.
+            val sum = CheckedOutputStream(file, CRC32())
+            val out = DataOutputStream(BufferedOutputStream(sum, 64 * 1024))
             out.writeInt(MAGIC)
             out.writeInt(format)
             body(out)
+            out.flush()
             out.writeLong(sum.checksum.value)
             out.flush()
             file.fd.sync()
