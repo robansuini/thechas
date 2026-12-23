@@ -169,7 +169,7 @@ class DuplicatesTest {
 
     /** Makes [r] the current scan, made at [scannedAt], going through the disk. */
     private fun reopen(idx: FileIndex, r: DupResult, scannedAt: Long = 1L) {
-        assertTrue(ScanStore.save(tmp.root, SavedScan(idx, r, BitSet(), scannedAt), idx.gone))
+        assertTrue(ScanStore.save(tmp.root, SavedScan(idx, r, MemeResult(BitSet(), BitSet()), scannedAt), idx.gone))
         Store.index = null
         assertTrue(Store.restore(ScanStore.load(tmp.root)!!))
     }
@@ -203,21 +203,71 @@ class DuplicatesTest {
         val same = "x".repeat(4096)
         val (idx, _) = index(same, same)
         reopen(idx, DupFinder(idx).run()!!, scannedAt = Long.MAX_VALUE)
+        val before = Store.dups!!.ctimes.clone()
         val job = snap(Store.index!!, Store.dups!!, 1)
         Store.index!!.gone.set(1)
         undo(job)
-        assertEquals(0, snap(Store.index!!, Store.dups!!, 1).ok)
+        // Stored ctimes must not be updated from an older snap.
+        assertArrayEquals(before, Store.dups!!.ctimes)
     }
 
     @Test fun undoingASnapWithNoKeptCopyVouchesForNothing() {
         val same = "x".repeat(4096)
         val (idx, _) = index(same, same)
         reopen(idx, DupFinder(idx).run()!!)
+        val before = Store.dups!!.ctimes.clone()
         // From another list: nothing was compared before it moved.
         val job = Snapper(Store.index!!, intArrayOf(1), listOf(tmp.root.absolutePath), "Downloads", null).apply { run() }
         Store.index!!.gone.set(1)
         undo(job)
-        assertEquals(0, snap(Store.index!!, Store.dups!!, 1).ok)
+        // Stored ctimes must not be blindly updated when no kept copy was checked.
+        assertArrayEquals(before, Store.dups!!.ctimes)
+    }
+
+    @Test fun restoredIdenticalCopiesCanBeSnappedWithoutRescanning() {
+        val same = "x".repeat(4096)
+        val (idx, files) = index(same, same)
+        reopen(idx, DupFinder(idx).run()!!)
+        // Simulate snapping both copies (e.kept == null) and restoring them (ctime changes).
+        val both = snap(Store.index!!, Store.dups!!, 0, 1)
+        assertEquals(2, both.ok)
+        for (i in both.moved) Store.index!!.gone.set(i)
+        undo(both)
+        // Now snapping just one copy succeeds because bytes are verified directly.
+        val one = snap(Store.index!!, Store.dups!!, 1)
+        assertEquals(1, one.ok)
+        assertEquals(0, one.changed)
+        assertTrue(files[0].exists())
+        assertTrue(!files[1].exists())
+    }
+
+    @Test fun findsLargeIdenticalWhatsAppMediaDuplicates() {
+        val bytes = ByteArray(3_200_000) { (it * 31 + 7).toByte() }
+        val waDir = File(tmp.root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images").apply { mkdirs() }
+        val sentDir = File(waDir, "Sent").apply { mkdirs() }
+        val f1 = File(waDir, "IMG-1.jpg").apply { writeBytes(bytes) }
+        val f2 = File(sentDir, "IMG-2.jpg").apply { writeBytes(bytes) }
+
+        val idx = FileIndex()
+        val fAndroid = Classifier.dirFlags("${tmp.root}/Android", isAndroidRoot = true, parent = 0)
+        val fWa = Classifier.dirFlags("${tmp.root}/Android/media/com.whatsapp/WhatsApp", isAndroidRoot = false, parent = fAndroid)
+        val fImg = Classifier.dirFlags(waDir.path, isAndroidRoot = false, parent = fWa)
+        val fSent = Classifier.dirFlags(sentDir.path, isAndroidRoot = false, parent = fImg)
+        val d1 = idx.addDir(waDir.path, fImg)
+        val d2 = idx.addDir(sentDir.path, fSent)
+        idx.add(d1, f1.name, f1.length(), f1.lastModified(), fImg or Classifier.fileFlags(f1.name))
+        idx.add(d2, f2.name, f2.length(), f2.lastModified(), fSent or Classifier.fileFlags(f2.name))
+        idx.seal()
+
+        assertTrue(DupFinder.eligible(idx, 0))
+        assertTrue(DupFinder.eligible(idx, 1))
+        val prints = Prints(tmp.root, tmp.root.absolutePath)
+        val r = DupFinder(idx, prints).run()!!
+        assertEquals(1, r.groups)
+        assertTrue(prints.save())
+        // Re-run with saved fingerprints.
+        val prints2 = Prints(tmp.root, tmp.root.absolutePath).apply { load() }
+        assertEquals(1, DupFinder(idx, prints2).run()!!.groups)
     }
 
     @Test fun newChangeTimesNeverLoosenTheCheck() {

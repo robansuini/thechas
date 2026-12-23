@@ -14,6 +14,19 @@ import java.text.NumberFormat
 /** A snap kept in the dust: everything that vanished in one go. */
 class SnapBatch(val id: Long, val label: String, val count: Int, val bytes: Long)
 
+/** One file still kept inside a dust snap folder. */
+class DustItem(
+    val storedPath: String,
+    val origPath: String,
+    val size: Long,
+    val mtime: Long,
+    val kept: String?,
+) {
+    val name: String get() = origPath.substringAfterLast('/')
+    val dir: String get() = origPath.substringBeforeLast('/')
+    val flags: Int get() = Classifier.fileFlags(name)
+}
+
 /**
  * The time by the phone's clock ([wall]), and by a counter nobody can change ([up], ms since
  * boot number [boot]) that only makes sense within the same boot. [autoTime]: the phone sets
@@ -298,8 +311,23 @@ object Dust {
         }
     }
 
+    /** Lists the files still present inside snap batch [b]. Reads the manifest on disk. */
+    fun items(volumes: List<String>, b: SnapBatch): List<DustItem> {
+        val out = ArrayList<DustItem>()
+        for (d in dirsOf(volumes, b)) {
+            if (!File(d, MANIFEST).exists()) continue
+            try {
+                entries(d) { e ->
+                    if (!e.stored.isFile) return@entries
+                    out.add(DustItem(e.stored.path, e.orig, e.stored.length(), e.stored.lastModified(), e.kept))
+                }
+            } catch (_: Exception) { }
+        }
+        return out
+    }
+
     /**
-     * Reverse snap: moves each file back to its original path.
+     * Reverse snap: moves each file back to its original path (or only those in [onlyStored], if given).
      * Returns pairs (original path, path where it ended up). [onDuplicate] gets each file that
      * went as a duplicate with a kept copy, once it is back at its original path.
      * Synchronized, like [claim]: the automatic sweep can't take a batch that is coming back.
@@ -310,12 +338,14 @@ object Dust {
         b: SnapBatch,
         move: (Path, Path) -> Unit = { src, dst -> Files.move(src, dst) },   // no REPLACE_EXISTING: fails if dst exists
         onDuplicate: (String) -> Unit = {},
+        onlyStored: Set<String>? = null,
         progress: (Int) -> Unit,
     ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         for (d in dirsOf(volumes, b)) {
             if (!File(d, MANIFEST).exists()) continue
             entries(d) { e ->
+                if (onlyStored != null && e.stored.path !in onlyStored) return@entries
                 if (!e.stored.exists()) return@entries
                 val dst = moveBack(e.stored, File(e.orig), move)
                 if (dst != null) {
@@ -384,20 +414,19 @@ object Dust {
         return sure
     }
 
-    private fun sameContent(a: File, b: File): Boolean = try {
+    internal fun sameFileContent(a: File, b: File): Boolean = try {
         var left = a.length()
         left == b.length() && DataInputStream(a.inputStream()).use { x ->
             DataInputStream(b.inputStream()).use { y ->
                 val p = ByteArray(64 * 1024)
                 val q = ByteArray(64 * 1024)
-                var same = true
-                while (same && left > 0) {
+                while (left > 0) {
                     val n = minOf(left, p.size.toLong()).toInt()
                     x.readFully(p, 0, n); y.readFully(q, 0, n)
-                    same = p.contentEquals(q)
+                    for (k in 0 until n) if (p[k] != q[k]) return false
                     left -= n
                 }
-                same
+                true
             }
         }
     } catch (e: Exception) { false }
@@ -409,7 +438,7 @@ object Dust {
     private fun keptCopiesAreIntact(d: File): Boolean {
         var ok = true
         try {
-            entries(d) { e -> if (ok && e.kept != null && e.stored.exists()) ok = sameContent(e.stored, File(e.kept)) }
+            entries(d) { e -> if (ok && e.kept != null && e.stored.exists()) ok = sameFileContent(e.stored, File(e.kept)) }
         } catch (e: java.io.FileNotFoundException) {   // no manifest: nothing to compare
         } catch (e: Exception) { ok = false }
         return ok
@@ -495,8 +524,12 @@ class Snapper(
     }
 }
 
-/** Reverse snap. */
-class Reverser(private val volumes: List<String>, private val batch: SnapBatch) : Job {
+/** Reverse snap (whole [batch], or only [onlyStored] when restoring individual files). */
+class Reverser(
+    private val volumes: List<String>,
+    private val batch: SnapBatch,
+    private val onlyStored: Set<String>? = null,
+) : Job {
     @Volatile private var done = 0
     override fun cancel() {}
     override fun status(r: Resources): String =
@@ -510,7 +543,7 @@ class Reverser(private val volumes: List<String>, private val batch: SnapBatch) 
     val ctimes = HashMap<String, Long>()
 
     fun run(): List<Pair<String, String>> =
-        Dust.restore(volumes, batch, onDuplicate = { ctimes[it] = changeTime(it) }) { done = it }
+        Dust.restore(volumes, batch, onlyStored = onlyStored, onDuplicate = { ctimes[it] = changeTime(it) }) { done = it }
 }
 
 /** Sweeping the dust: this is where space is actually freed. */

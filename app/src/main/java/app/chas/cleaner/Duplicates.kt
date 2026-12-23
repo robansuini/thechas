@@ -1,6 +1,7 @@
 package app.chas.cleaner
 
 import android.content.res.Resources
+import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -27,15 +28,25 @@ class DupResult(
     fun survivors(idx: FileIndex, ids: IntArray): (Int) -> Int {
         val sel = BitSet(idx.count)
         for (i in ids) sel.set(i)
-        val byGroup = HashMap<Int, Int>()
+        val byGroup = HashMap<Int, List<Int>>()
         return check@{ i ->
             val g = if (i < groupOf.size) groupOf[i] else -1
             if (g < 0) return@check ALL_CHOSEN
-            val survivor = byGroup.getOrPut(g) {
-                val staying = (starts[g] until starts[g + 1]).map { order[it] }.filter { !sel.get(it) && idx.alive(it) }
-                if (staying.isEmpty()) ALL_CHOSEN else staying.firstOrNull { asCompared(idx, g, it) } ?: MUST_STAY
+            val staying = byGroup.getOrPut(g) {
+                (starts[g] until starts[g + 1]).map { order[it] }.filter { !sel.get(it) && idx.alive(it) }
             }
-            if (survivor >= 0 && !asCompared(idx, g, i)) MUST_STAY else survivor
+            if (staying.isEmpty()) return@check ALL_CHOSEN
+            if (!idx.unchanged(i)) return@check MUST_STAY
+
+            if (asCompared(idx, g, i)) {
+                staying.firstOrNull { asCompared(idx, g, it) }?.let { return@check it }
+            }
+            // Only ctime changed (e.g. file restored from Dust or inode metadata touched):
+            // verify bytes directly instead of forcing a full rescan.
+            val iFile = File(idx.path(i))
+            staying.firstOrNull { s ->
+                idx.unchanged(s) && Dust.sameFileContent(File(idx.path(s)), iFile)
+            } ?: MUST_STAY
         }
     }
 
@@ -103,16 +114,20 @@ class DupFinder(private val idx: FileIndex, private val prints: Prints = Prints(
     private val ctimes = LongArray(idx.count) { NO_CTIME }
 
     /** Saved scans keep what this decides: raise ScanStore.FORMAT when it changes. */
-    private fun eligible(i: Int): Boolean {
-        val f = idx.flags[i]
-        if (!idx.alive(i) || idx.sizes[i] < 1024) return false
-        if (f and F.DOTFILE != 0 || f and F.THUMB_CACHE != 0) return false
-        // Hidden folders are skipped, WhatsApp's .Statuses excepted on purpose (viewed statuses).
-        if (f and F.HIDDEN_DIR != 0 && f and F.WA_STATUS == 0) return false
-        if (f and F.WA != 0) return f and F.WA_MEDIA != 0     // never WhatsApp databases or backups
-        if (f and F.APPDIR != 0) return f and F.TELEGRAM != 0  // other apps' data: only Telegram's media
-        return true
+    companion object {
+        fun eligible(idx: FileIndex, i: Int): Boolean {
+            val f = idx.flags[i]
+            if (!idx.alive(i) || idx.sizes[i] < 1024) return false
+            if (f and F.DOTFILE != 0 || f and F.THUMB_CACHE != 0) return false
+            // Hidden folders are skipped, WhatsApp's .Statuses excepted on purpose (viewed statuses).
+            if (f and F.HIDDEN_DIR != 0 && f and F.WA_STATUS == 0) return false
+            if (f and F.WA != 0) return f and F.WA_MEDIA != 0     // never WhatsApp databases or backups
+            if (f and F.APPDIR != 0) return f and F.TELEGRAM != 0  // other apps' data: only Telegram's media
+            return true
+        }
     }
+
+    private fun eligible(i: Int): Boolean = Companion.eligible(idx, i)
 
     private fun readPartial(path: String, size: Long): ByteArray? = try {
         md.reset()

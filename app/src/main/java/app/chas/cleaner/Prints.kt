@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /** What the header of an image says, and whether it is [tooBigToDecode]. */
-class Shape(val w: Int, val h: Int, val tooBig: Boolean)
+class Shape(val w: Int, val h: Int, val tooBig: Boolean, val graphic: Boolean = false)
 
 /** Change time that is not known, or can't be trusted. */
 const val NO_CTIME = Long.MIN_VALUE
@@ -43,6 +43,7 @@ class Prints(private val dir: File? = null, private val within: String = "") {
         var full: ByteArray? = null
         var shape: Shape? = null
         var look: Int? = null
+        var dhash: Long? = null
         var asked = false   // since load(): the others are not saved
     }
 
@@ -66,6 +67,7 @@ class Prints(private val dir: File? = null, private val within: String = "") {
     fun full(k: Key?, read: () -> ByteArray?): ByteArray? = known(k, { it.full }, { e, v -> e.full = v }, read)
     fun shape(k: Key?, read: () -> Shape?): Shape? = known(k, { it.shape }, { e, v -> e.shape = v }, read)
     fun look(k: Key?, read: () -> Int?): Int? = known(k, { it.look }, { e, v -> e.look = v }, read)
+    fun dhash(k: Key?, read: () -> Long?): Long? = known(k, { it.dhash }, { e, v -> e.dhash = v }, read)
 
     /** The known value, or else what [read] gives, remembered unless it is null or there is no key. */
     private fun <T : Any> known(k: Key?, get: (Entry) -> T?, set: (Entry, T) -> Unit, read: () -> T?): T? {
@@ -78,12 +80,13 @@ class Prints(private val dir: File? = null, private val within: String = "") {
         return v
     }
 
-    /** From [FILE]; leaves it empty if absent or damaged. */
+    /** From [FILE]; migrates v1/v2 → v3 (keeping SHA-256 hashes, shapes, and v2+ look scores). */
     fun load() {
         val d = dir ?: return
-        map = readChecked(d, FILE, FORMAT) { inp ->
+        map = readCheckedVersioned(d, FILE) { format, inp ->
+            if (format !in 1..FORMAT) return@readCheckedVersioned null
             HashMap<Key, Entry>().apply {
-                repeat(inp.readInt()) { put(Key(inp.readLong(), inp.readLong()), readEntry(inp)) }
+                repeat(inp.readInt()) { put(Key(inp.readLong(), inp.readLong()), readEntry(inp, format)) }
             }
         } ?: HashMap()
     }
@@ -107,22 +110,36 @@ class Prints(private val dir: File? = null, private val within: String = "") {
         val full = e.full
         val shape = e.shape
         val look = e.look
+        val dhash = e.dhash
         out.writeByte(
             (if (partial != null) PARTIAL else 0) or (if (full != null) FULL else 0) or
-                (if (shape != null) SHAPE else 0) or (if (look != null) LOOK else 0)
+                (if (shape != null) SHAPE else 0) or (if (look != null) LOOK else 0) or
+                (if (dhash != null) DHASH else 0)
         )
         if (partial != null) writeBytes(out, partial)
         if (full != null) writeBytes(out, full)
-        if (shape != null) { out.writeInt(shape.w); out.writeInt(shape.h); out.writeBoolean(shape.tooBig) }
+        if (shape != null) { out.writeInt(shape.w); out.writeInt(shape.h); out.writeBoolean(shape.tooBig); out.writeBoolean(shape.graphic) }
         if (look != null) out.writeInt(look)
+        if (dhash != null) out.writeLong(dhash)
     }
 
-    private fun readEntry(inp: DataInputStream) = Entry().apply {
+    private fun readEntry(inp: DataInputStream, format: Int) = Entry().apply {
         val has = inp.readByte().toInt()
         if (has and PARTIAL != 0) partial = readBytes(inp)
         if (has and FULL != 0) full = readBytes(inp)
-        if (has and SHAPE != 0) shape = Shape(inp.readInt(), inp.readInt(), inp.readBoolean())
-        if (has and LOOK != 0) look = inp.readInt()
+        if (has and SHAPE != 0) {
+            val w = inp.readInt()
+            val h = inp.readInt()
+            val tooBig = inp.readBoolean()
+            val graphic = if (format >= 2) inp.readBoolean() else false
+            shape = Shape(w, h, tooBig, graphic)
+        }
+        if (has and LOOK != 0) {
+            val v = inp.readInt()
+            // v1 look scores came from the old heuristic, so discard them while keeping hashes/shapes.
+            if (format >= 2) look = v
+        }
+        if (format >= 3 && has and DHASH != 0) dhash = inp.readLong()
     }
 
     private fun writeBytes(out: DataOutputStream, b: ByteArray) { out.writeInt(b.size); out.write(b) }
@@ -131,11 +148,12 @@ class Prints(private val dir: File? = null, private val within: String = "") {
     companion object {
         const val FILE = "prints.bin"
         /** Bump it when the layout changes, or how a fingerprint, shape or look is worked out. */
-        const val FORMAT = 1
+        const val FORMAT = 3
 
         private const val PARTIAL = 1
         private const val FULL = 2
         private const val SHAPE = 4
         private const val LOOK = 8
+        private const val DHASH = 16
     }
 }

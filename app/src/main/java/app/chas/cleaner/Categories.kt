@@ -6,12 +6,15 @@ import java.text.DateFormat
 import java.text.DecimalFormat
 import java.util.BitSet
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
 object Fmt {
     private val dec = DecimalFormat("0.#")
-    private val date = DateFormat.getDateInstance(DateFormat.SHORT)
+    private var dateLocale: Locale? = null
+    private var dateFmt: DateFormat? = null
+    private var dateTimeFmt: DateFormat? = null
 
     fun size(b: Long): String = when {
         b >= 1L shl 30 -> num(b / 1073741824.0) + " GB"
@@ -23,7 +26,24 @@ object Fmt {
     /** DecimalFormat isn't thread-safe, and job status lines are built off the main thread too. */
     private fun num(v: Double): String = synchronized(dec) { dec.format(v) }
 
-    fun date(ms: Long): String = synchronized(date) { date.format(Date(ms)) }
+    private fun ensureDateFormats() {
+        val loc = Locale.getDefault()
+        if (dateLocale != loc || dateFmt == null || dateTimeFmt == null) {
+            dateLocale = loc
+            dateFmt = DateFormat.getDateInstance(DateFormat.SHORT, loc)
+            dateTimeFmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, loc)
+        }
+    }
+
+    fun date(ms: Long): String = synchronized(this) {
+        ensureDateFormats()
+        dateFmt!!.format(Date(ms))
+    }
+
+    fun dateTime(ms: Long): String = synchronized(this) {
+        ensureDateFormats()
+        dateTimeFmt!!.format(Date(ms))
+    }
 
     /** "…/WhatsApp Images/Sent" instead of the full path. */
     fun shortDir(p: String): String {
@@ -125,13 +145,16 @@ object Store {
     /** The saved scan was already asked for: once per process. */
     var loadAsked = false
     var dups: DupResult? = null
-    var memes: BitSet? = null
+    var memes: MemeResult? = null
+    var similar: SimilarResult? = null
     var job: Job? = null
     /** Jobs started so far: tells whether any ran in between. */
     var jobsStarted = 0
     var restoredNeedsRescan = false
     /** The activity on screen: finished jobs report to it, not to the one that started them. */
     var ui: WeakReference<MainActivity>? = null
+    /** True while MainActivity is resumed (visible to the user). */
+    var uiVisible = false
     /** A job that finished while no activity was alive; the next one runs it. */
     var pendingDone: (MainActivity.() -> Unit)? = null
 
@@ -147,6 +170,7 @@ object Store {
         fromDisk = false
         dups = null
         memes = null
+        similar = null
         restoredNeedsRescan = false
     }
 
@@ -156,6 +180,7 @@ object Store {
         index = s.index
         dups = s.dups
         memes = s.memes
+        similar = s.similar
         scannedAt = s.scannedAt
         fromDisk = true
         return true
@@ -166,7 +191,7 @@ object Store {
      * nothing until the analysis is whole: a cancelled one never replaces the last on disk.
      */
     fun save(dir: File) {
-        val scan = SavedScan(index ?: return, dups ?: return, memes ?: return, scannedAt)
+        val scan = SavedScan(index ?: return, dups ?: return, memes ?: return, scannedAt, similar)
         val save = Save(dir, scan, scan.index.gone.clone() as BitSet)
         // If one was still waiting, its turn writes this one instead.
         if (nextSave.getAndSet(save) == null) saver.execute {

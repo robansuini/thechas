@@ -306,4 +306,32 @@ class DustTest {
         assertTrue(secret.exists())
         assertEquals(2, batch(5).count)   // the rest stays in the dust
     }
+
+    @Test fun itemsListsFilesAndRestoreSelectedBringsBackOnlyChosen() {
+        val a = file("DCIM/a.jpg", "alpha")
+        val b = file("DCIM/b.jpg", "bravo!")
+        val id = snap(a, b)
+        val snapBatch = batch(id)
+
+        val items = Dust.items(listOf(vol()), snapBatch)
+        assertEquals(2, items.size)
+        val itemA = items.first { it.name == "a.jpg" }
+        val itemB = items.first { it.name == "b.jpg" }
+        assertEquals(5L, itemA.size)
+        assertEquals(6L, itemB.size)
+
+        // Restore only a.jpg
+        val back1 = Dust.restore(listOf(vol()), snapBatch, onlyStored = setOf(itemA.storedPath)) { }
+        assertEquals(listOf(a.path), back1.map { it.second })
+        assertTrue(a.exists())
+        assertFalse(b.exists())
+        assertEquals(1, batch(id).count)
+        assertEquals(listOf("b.jpg"), Dust.items(listOf(vol()), batch(id)).map { it.name })
+
+        // Restore the last file b.jpg -> batch disappears
+        val back2 = Dust.restore(listOf(vol()), batch(id), onlyStored = setOf(itemB.storedPath)) { }
+        assertEquals(listOf(b.path), back2.map { it.second })
+        assertTrue(b.exists())
+        assertTrue(Dust.batches(listOf(vol())).isEmpty())
+    }
 }

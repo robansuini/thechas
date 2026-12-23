@@ -30,7 +30,7 @@ class StoreTest {
     }
 
     private fun saved(idx: FileIndex = index()) =
-        SavedScan(idx, DupResult(IntArray(idx.count) { -1 }, BitSet(), IntArray(0), 0, IntArray(1), LongArray(0)), bits(2), 42L)
+        SavedScan(idx, DupResult(IntArray(idx.count) { -1 }, BitSet(), IntArray(0), 0, IntArray(1), LongArray(0)), MemeResult(bits(2), bits(0)), 42L)
 
     @Before fun clearStore() {
         Store.job = null
@@ -118,7 +118,7 @@ class StoreTest {
             seal()
         }
         val dups = DupResult(intArrayOf(0, 0, 0, 1, 1), bits(0, 3), intArrayOf(0, 1, 2, 3, 4), 2, intArrayOf(0, 3, 5), LongArray(5) { NO_CTIME })
-        assertTrue(ScanStore.save(tmp.root, SavedScan(idx, dups, BitSet(), 42L), BitSet()))
+        assertTrue(ScanStore.save(tmp.root, SavedScan(idx, dups, MemeResult(BitSet(), BitSet()), 42L), BitSet()))
         assertTrue(Store.restore(ScanStore.load(tmp.root)!!))
         return Store.dups!!
     }
@@ -177,7 +177,8 @@ class StoreTest {
         idx.gone.set(2)
         val loaded = saved(tmp.root)!!
         assertEquals(bits(1), loaded.index.gone)
-        assertEquals(bits(2), loaded.memes)
+        assertEquals(bits(2), loaded.memes.sure)
+        assertEquals(bits(0), loaded.memes.maybe)
         assertEquals("/s/c", loaded.index.path(2))
     }
 }

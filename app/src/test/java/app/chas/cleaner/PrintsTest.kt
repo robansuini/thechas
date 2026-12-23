@@ -38,7 +38,7 @@ class PrintsTest {
         val k = prints.keyOf(f)
         prints.partial(k) { byteArrayOf(1, 2) }
         prints.full(k) { byteArrayOf(3) }
-        prints.shape(k) { Shape(640, 480, true) }
+        prints.shape(k) { Shape(640, 480, true, graphic = true) }
         prints.look(k) { -1 }
         assertTrue(prints.save())
 
@@ -48,6 +48,7 @@ class PrintsTest {
         assertArrayEquals(byteArrayOf(3), again.full(same) { notRead() })
         val s = again.shape(same) { notRead() }!!
         assertEquals(Triple(640, 480, true), Triple(s.w, s.h, s.tooBig))
+        assertTrue(s.graphic)
         assertEquals(-1, again.look(same) { notRead() })
     }
 
@@ -146,10 +147,12 @@ class PrintsTest {
         val f = file("IMG.jpg", 'x')
         val idx = index(f, flags = F.K_IMAGE or F.WA or F.WA_IMAGES)
         // BitmapFactory is a stub here: only an image whose shape is already known can be scored.
-        assertFalse(MemeFinder(idx, null, 2.0).run()!!.get(0))
+        assertFalse(MemeFinder(idx, null, 2.0).run()!!.all().get(0))
         val prints = Prints()
-        prints.shape(prints.keyOf(f)) { Shape(500, 500, false) }
-        assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))
+        val k = prints.keyOf(f)
+        prints.shape(k) { Shape(1000, 1000, false) }   // square + small (+2 header, bpp ~0.10) -> maybe without look
+        assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.maybe.get(0))
+        assertFalse(MemeFinder(idx, null, 2.0, prints).run()!!.sure.get(0))
     }
 
     @Test fun aKnownLookIsUsedAndAFailedOneIsNotRemembered() {
@@ -158,8 +161,40 @@ class PrintsTest {
         val prints = Prints()
         val k = prints.keyOf(f)
         prints.shape(k) { Shape(1400, 1000, false) }   // unclear by its shape and size: needs a look
-        assertFalse(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))   // the stub can't decode it
+        assertFalse(MemeFinder(idx, null, 2.0, prints).run()!!.all().get(0))   // the stub can't decode it
         assertEquals(2, prints.look(k) { 2 })
-        assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.get(0))
+        assertTrue(MemeFinder(idx, null, 2.0, prints).run()!!.maybe.get(0))
+        prints.look(k) { 5 }
+        val res = MemeFinder(idx, null, 2.0, prints).run()!!
+        // Cached look is still 2 (was already remembered)
+        assertTrue(res.maybe.get(0))
+        assertFalse(res.sure.get(0))
+    }
+
+    @Test fun aFormat1PrintsFileKeepsHashesAndShapesAndDropsOldLook() {
+        val f = file("IMG.jpg", 'x')
+        val prints = Prints(tmp.root)
+        val k = prints.keyOf(f)!!
+        // Write a v1 prints.bin manually: partial (1) | full (2) | shape (4, no graphic bool) | look (8)
+        assertTrue(writeChecked(tmp.root, Prints.FILE, 1) { out ->
+            out.writeInt(1)
+            out.writeLong(k.a)
+            out.writeLong(k.b)
+            out.writeByte(1 or 2 or 4 or 8)
+            out.writeInt(2); out.write(byteArrayOf(11, 22))
+            out.writeInt(1); out.write(byteArrayOf(33))
+            out.writeInt(1600); out.writeInt(1200); out.writeBoolean(false)
+            out.writeInt(99)   // stale v1 look score
+        })
+        val migrated = loaded()
+        assertArrayEquals(byteArrayOf(11, 22), migrated.partial(k) { notRead() })
+        assertArrayEquals(byteArrayOf(33), migrated.full(k) { notRead() })
+        val s = migrated.shape(k) { notRead() }!!
+        assertEquals(1600, s.w)
+        assertEquals(1200, s.h)
+        assertFalse(s.tooBig)
+        assertFalse(s.graphic)
+        // Old look score was dropped so meme scoring re-evaluates cleanly.
+        assertEquals(7, migrated.look(k) { 7 })
     }
 }

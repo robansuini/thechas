@@ -56,10 +56,15 @@ class MainActivity : Activity() {
         const val SORT_TYPE = 5
         val SORT_LABELS = intArrayOf(R.string.sort_size, R.string.sort_small, R.string.sort_new,
             R.string.sort_date, R.string.sort_name, R.string.sort_type)
+        const val MEMES_SURE = 0
+        const val MEMES_MAYBE = 1
         const val PERM = -1
         const val HOME = 0
         const val LIST = 1
         const val DUST = 2
+        const val SETTINGS = 3
+        const val DUST_BATCH = 4
+        const val KEY_SCREEN = "screen"
         const val FX_NONE = 0
         const val FX_SNAP = 1
         const val FX_REVERSE = 2
@@ -69,6 +74,8 @@ class MainActivity : Activity() {
         val AGE_LABELS = intArrayOf(R.string.age_all, R.string.age_1m, R.string.age_3m, R.string.age_6m, R.string.age_1y)
         const val SWEEP_EVERY = 3_600_000L
         const val SOURCE_URL = "https://github.com/robansuini/thechas"
+        const val REQ_NOTIF = 1001
+        const val PREF_NOTIF_ASKED = "notif_asked"
         /** Main-thread handler no activity owns: job results survive the activity being recreated. */
         val UI = Handler(Looper.getMainLooper())
         const val RETRY = 1000L
@@ -140,6 +147,9 @@ class MainActivity : Activity() {
     private var loadingBatches = false
     /** Goes up when the dust changes: a list of snaps that was being read by then is read again. */
     private var batchesVersion = 0
+    private var dustBatch: SnapBatch? = null
+    private var dustItems: List<DustItem>? = null
+    private var loadingDustItems = false
     private var snack: View? = null
 
     // List screen state
@@ -152,6 +162,10 @@ class MainActivity : Activity() {
     private var dupCutoff = Long.MAX_VALUE
     private var gridMode = false
     private var memesMode = false
+    private var similarMode = false
+    private var similarCutoff = Long.MAX_VALUE
+    private var memeTier = MEMES_SURE
+    private var memesCutoff = Long.MAX_VALUE
     private var sortMode = SORT_SIZE_DESC
     private val selected = BitSet()
     private var selInfo: TextView? = null
@@ -161,9 +175,14 @@ class MainActivity : Activity() {
 
     // ================================================================ lifecycle
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(Lang.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.ui = WeakReference(this)
+        if (savedInstanceState?.getInt(KEY_SCREEN, HOME) == SETTINGS) screen = SETTINGS
         thumbs = Thumbs(dp(110))
         root = FrameLayout(this)
         frame = FrameLayout(this)
@@ -227,10 +246,13 @@ class MainActivity : Activity() {
         super.onResume()
         // Android can stack two of these: jobs report to the one on screen, also after the other closes.
         Store.ui = WeakReference(this)
+        Store.uiVisible = true
+        ScanService.cancelDoneNotification(this)
         val allowed = Environment.isExternalStorageManager()
         if (allowed) { autoSweep(); loadScan() }
         if (!allowed) showPermission()
         else if (screen == PERM || screen == HOME) showHome()
+        else if (screen == SETTINGS) showSettings()
         else if (screen == LIST) {
             if (listIndex !== Store.index) showHome() else if (dropGoneRows()) showList()
         }
@@ -238,6 +260,21 @@ class MainActivity : Activity() {
         Store.pendingDone?.let { Store.pendingDone = null; it(this) }
         if (Store.job != null) main.post(ticker)
         else if (dust != null && dust?.onFinished == null) endJob()   // our job reported to the other one
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (screen == SETTINGS) outState.putInt(KEY_SCREEN, SETTINGS)
+    }
+
+    override fun onPause() {
+        if (Store.ui?.get() === this) Store.uiVisible = false
+        super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF) launchScanService()
     }
 
     /** Back on Android 11 and 12. From Android 13 on, BackApi33 handles it (predictive back). */
@@ -250,7 +287,8 @@ class MainActivity : Activity() {
     /** Returns true if the app handled back itself. */
     private fun handleBack(): Boolean {
         if (dust != null) return true                       // a snap is running: ignore
-        if (screen == LIST || screen == DUST) { showHome(); return true }
+        if (screen == DUST_BATCH) { showDust(); return true }
+        if (screen == LIST || screen == DUST || screen == SETTINGS) { showHome(); return true }
         return false
     }
 
@@ -260,7 +298,7 @@ class MainActivity : Activity() {
      */
     private fun syncBack() {
         if (Build.VERSION.SDK_INT >= 33) {
-            val want = dust != null || screen == LIST || screen == DUST
+            val want = dust != null || screen == LIST || screen == DUST || screen == DUST_BATCH || screen == SETTINGS
             val cb = backCb
             if (want && cb == null) backCb = BackApi33.register(this) { handleBack() }
             else if (!want && cb != null) { BackApi33.unregister(this, cb); backCb = null }
@@ -377,6 +415,8 @@ class MainActivity : Activity() {
         HOME -> showHome()
         LIST -> showList()
         DUST -> showDust()
+        DUST_BATCH -> dustBatch?.let { showDustBatch(it) } ?: showDust()
+        SETTINGS -> showSettings()
         else -> Unit
     }
 
@@ -459,47 +499,49 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /** Full chained analysis: files → duplicates → memes. */
+    /** Full chained analysis (files → duplicates → memes) running inside [ScanService]. */
     private fun startScan() {
-        val sc = Scanner(volumes())
-        val t0 = SystemClock.elapsedRealtime()
-        runJob(sc, FX_NONE, { sc.run() }) { idx ->
-            if (idx != null && !sc.cancelled) {
-                Store.reset(idx, SystemClock.elapsedRealtime() - t0)
-                thumbs.clear()
-                if (screen == LIST) {   // it lists the previous scan
-                    previewDialog?.dismiss()
-                    toast(str(R.string.list_outdated))
-                    showHome()
-                }
-                startDups()
-            } else if (screen == HOME) showHome()
+        if (Store.job != null) { toast(str(R.string.busy)); return }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            val prefs = getPreferences(MODE_PRIVATE)
+            if (!prefs.getBoolean(PREF_NOTIF_ASKED, false)) {
+                prefs.edit().putBoolean(PREF_NOTIF_ASKED, true).apply()
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+                return
+            }
         }
-        showHome()
+        launchScanService()
     }
 
-    private fun startDups() {
-        val idx = Store.index ?: return
-        val prints = Prints(scanDir, Environment.getExternalStorageDirectory().path)
-        val df = DupFinder(idx, prints)
-        runJob(df, FX_NONE, { prints.load(); df.run() }) { r ->
-            if (r != null) { Store.dups = r; startMemes(prints) }
-            else if (screen == HOME) showHome()
-        }
+    private fun launchScanService() {
+        if (Store.job != null) { toast(str(R.string.busy)); return }
+        val b = windowManager.currentWindowMetrics.bounds
+        val screenRatio = maxOf(b.width(), b.height()).toDouble() / maxOf(1, minOf(b.width(), b.height()))
+        ScanService.start(this, screenRatio)
+    }
+
+    internal fun onScanStarted() {
+        main.post(ticker)
         if (screen == HOME) showHome()
     }
 
-    private fun startMemes(prints: Prints) {
-        val idx = Store.index ?: return
-        val b = windowManager.currentWindowMetrics.bounds
-        val screenRatio = maxOf(b.width(), b.height()).toDouble() / maxOf(1, minOf(b.width(), b.height()))
-        val mf = MemeFinder(idx, Store.dups, screenRatio, prints)
-        // An analysis cut short didn't ask for every fingerprint: saving it would lose the others.
-        runJob(mf, FX_NONE, { mf.run()?.also { prints.save() } }) { r ->
-            if (r != null) Store.memes = r
-            if (screen == HOME) showHome()
-            Store.save(scanDir)
-        }
+    internal fun onNewScanReady() {
+        thumbs.clear()
+        if (screen == LIST) {   // it lists the previous scan
+            previewDialog?.dismiss()
+            toast(str(R.string.list_outdated))
+            showHome()
+        } else if (screen == HOME) showHome()
+    }
+
+    internal fun onScanProgressChanged() {
+        if (screen == HOME) showHome()
+    }
+
+    internal fun onScanFinished() {
+        progressTv?.text = ""
         if (screen == HOME) showHome()
     }
 
@@ -523,8 +565,17 @@ class MainActivity : Activity() {
             if (job.failed > 0) lines.add(str(R.string.not_moved, nf.format(job.failed)))
             if (job.changed > 0) lines.add(many(R.plurals.left_changed, job.changed))
             if (job.ok > 0 || lines.isEmpty()) lines.add(0, many(R.plurals.snap_done, job.ok, Fmt.size(job.bytes)))
-            val undo = { reverse(SnapBatch(job.batchId, label, job.ok, job.bytes)) }
-            showSnack(lines.joinToString("\n"), undo.takeIf { job.ok > 0 })
+            val onHome = screen == HOME
+            // On Home, the persistent reverseBar() already provides a single Undo button for the latest snap.
+            val hasWarning = job.failed > 0 || job.changed > 0
+            if (!onHome) {
+                val undo = { reverse(SnapBatch(job.batchId, label, job.ok, job.bytes)) }
+                showSnack(lines.joinToString("\n"), undo.takeIf { job.ok > 0 })
+            } else if (hasWarning) {
+                showSnack(lines.joinToString("\n"), null)
+            } else {
+                dropSnack()
+            }
             loadBatches()
             Store.save(scanDir)
         }
@@ -545,15 +596,20 @@ class MainActivity : Activity() {
         val idx = listIndex ?: return false
         val before = listIds
         if (dupMode) Store.dups?.unselectBroken(idx, before, selected)
-        listIds = if (dupMode) dupListIds() else listIds.filter { idx.alive(it) }.toIntArray()
+        listIds = when {
+            dupMode -> dupListIds()
+            similarMode -> similarListIds()
+            else -> listIds.filter { idx.alive(it) }.toIntArray()
+        }
         val visible = BitSet(idx.count)
         for (i in listIds) visible.set(i)
         selected.and(visible)
         return !listIds.contentEquals(before)
     }
 
-    private fun reverse(batch: SnapBatch) {
-        val job = Reverser(volumes(), batch)
+    private fun reverse(batch: SnapBatch, onlyStored: Set<String>? = null) {
+        val job = Reverser(volumes(), batch, onlyStored)
+        val expected = onlyStored?.size ?: batch.count
         runJob(job, FX_REVERSE, { job.run() }) { pairs ->
             dropSnack()   // its undo may be for this snap
             val back = pairs ?: emptyList()
@@ -562,8 +618,22 @@ class MainActivity : Activity() {
             if (unlisted) Store.restoredNeedsRescan = true
             scanMedia(back.map { it.second })
             dustChanged()
-            if (screen == LIST) showHome() else refresh()
-            val missing = batch.count - back.size
+            if (screen == DUST_BATCH && onlyStored != null) {
+                val remaining = dustItems?.filter { it.storedPath !in onlyStored }
+                if (remaining.isNullOrEmpty()) {
+                    dustItems = null
+                    showDust()
+                } else {
+                    dustItems = remaining
+                    dustBatch = SnapBatch(batch.id, batch.label, remaining.size, remaining.sumOf { it.size })
+                    showDustBatch(dustBatch!!)
+                }
+            } else if (screen == DUST_BATCH) {
+                dustItems = null
+                showDust()
+            } else if (screen == LIST) showHome()
+            else refresh()
+            val missing = expected - back.size
             toast(many(R.plurals.reversed, back.size) +
                 (if (missing > 0) "\n" + str(R.string.not_restored, nf.format(missing)) else "") +
                 (if (back.any { it.first != it.second }) "\n" + str(R.string.reversed_renamed) else "") +
@@ -679,13 +749,21 @@ class MainActivity : Activity() {
         val head = hbox()
         head.addView(ImageView(this).apply { setImageResource(R.drawable.snap_mark) }, lp(dp(46), dp(50)).apply { marginEnd = dp(12) })
         head.addView(tv(str(R.string.app_name), 27f, bold = true), lp(0, WRAP, 1f))
+        head.addView(tv("⚙", 22f, Pal.MUTED).apply {
+            contentDescription = str(R.string.settings_title)
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            background = ripple(rounded(Pal.CARD, dpf(999f), Pal.STROKE, dp(1)))
+            setOnClickListener { showSettings() }
+        }, lp(dp(48), dp(48)))
         col.addView(head)
 
         // Storage
         col.addView(storageCard(idx), lpm(MATCH, WRAP, t = dp(18)))
 
         // Main action
-        val analyzing = job is Scanner || job is DupFinder || job is MemeFinder
+        val analyzing = job is Scanner || job is DupFinder || job is MemeFinder || job is SimilarFinder
         if (analyzing) col.addView(pill(str(R.string.cancel), Pal.CARD2) { Store.job?.cancel() }, lpm(MATCH, WRAP, t = dp(16)))
         else col.addView(primary(str(if (idx == null) R.string.scan else R.string.rescan)) { startScan() }, lpm(MATCH, WRAP, t = dp(16)))
         progressTv = tv(job?.status(resources) ?: "", 13f, Pal.MUTED).apply { setPadding(dp(6), dp(8), dp(6), 0) }
@@ -709,6 +787,7 @@ class MainActivity : Activity() {
 
             section(col, str(R.string.sec_quick))
             col.addView(dupsCard(idx, job, cutoff), lpm(MATCH, WRAP, b = dp(10)))
+            col.addView(similarCard(idx, job, cutoff), lpm(MATCH, WRAP, b = dp(10)))
             col.addView(memesCard(idx, job, cutoff), lpm(MATCH, WRAP, b = dp(10)))
             val sys = SysTrashEmptier.stats(idx, cutoff)
             if (sys.first > 0) col.addView(sysTrashCard(sys, cutoff), lpm(MATCH, WRAP, b = dp(10)))
@@ -850,6 +929,35 @@ class MainActivity : Activity() {
         return c
     }
 
+    private fun similarCard(idx: FileIndex, job: Job?, cutoff: Long): View {
+        val c = card()
+        val s = Store.similar
+        if (s == null) {
+            val analyzing = job is Scanner || job is DupFinder || job is MemeFinder || job is SimilarFinder
+            if (analyzing) {
+                quickHead(c, "🪞", str(R.string.card_similar), str(R.string.analyzing), null)
+            } else {
+                quickHead(c, "🪞", str(R.string.card_similar), str(R.string.card_similar_missing), null)
+                c.addView(pill(str(R.string.card_similar_run), Pal.VIOLET) {
+                    if (Store.job != null) toast(str(R.string.busy))
+                    else ScanService.startSimilar(this)
+                }, lpm(WRAP, WRAP, t = dp(10)))
+            }
+            return c
+        }
+        val ids = similarCopies(cutoff)
+        var b = 0L
+        for (i in ids) b += idx.sizes[i]
+        if (ids.isEmpty()) {
+            quickHead(c, "🪞", str(R.string.card_similar), str(R.string.card_similar_none), null)
+            return c
+        }
+        quickHead(c, "🪞", str(R.string.card_similar), many(R.plurals.card_similar_sub, ids.size, Fmt.size(b))) {
+            openSimilar(cutoff)
+        }
+        return c
+    }
+
     private fun memesCard(idx: FileIndex, job: Job?, cutoff: Long): View {
         val c = card()
         val m = Store.memes
@@ -858,11 +966,39 @@ class MainActivity : Activity() {
             quickHead(c, "😂", str(R.string.card_memes), if (analyzing) str(R.string.analyzing) else "–", null)
             return c
         }
-        val ids = Categories.ids(idx, m, cutoff)
+        val sureIds = Categories.ids(idx, m.sure, cutoff)
+        val maybeIds = Categories.ids(idx, m.maybe, cutoff)
         var b = 0L
-        for (i in ids) b += idx.sizes[i]
-        quickHead(c, "😂", str(R.string.card_memes), cs(ids.size, b),
-            if (ids.isEmpty()) null else ({ openList(str(R.string.card_memes), ids, dups = false, memes = true) }))
+        for (i in sureIds) b += idx.sizes[i]
+        for (i in maybeIds) b += idx.sizes[i]
+        val sub = when {
+            sureIds.isEmpty() && maybeIds.isEmpty() -> str(R.string.memes_none)
+            sureIds.isNotEmpty() && maybeIds.isNotEmpty() ->
+                str(R.string.memes_sub_both, nf.format(sureIds.size), nf.format(maybeIds.size), Fmt.size(b))
+            sureIds.isNotEmpty() -> str(R.string.memes_sub_sure, nf.format(sureIds.size), Fmt.size(b))
+            else -> str(R.string.memes_sub_maybe, nf.format(maybeIds.size), Fmt.size(b))
+        }
+        quickHead(c, "😂", str(R.string.card_memes), sub, null)
+        if (sureIds.isNotEmpty() || maybeIds.isNotEmpty()) {
+            val row = hbox()
+            if (sureIds.isNotEmpty()) {
+                row.addView(
+                    pill(str(R.string.memes_sure_chip, nf.format(sureIds.size)), Pal.VIOLET) {
+                        openMemes(MEMES_SURE, cutoff)
+                    },
+                    lp(0, WRAP, 1f).apply { if (maybeIds.isNotEmpty()) marginEnd = dp(8) }
+                )
+            }
+            if (maybeIds.isNotEmpty()) {
+                row.addView(
+                    pill(str(R.string.memes_maybe_chip, nf.format(maybeIds.size)), Pal.CARD2) {
+                        openMemes(MEMES_MAYBE, cutoff)
+                    },
+                    lp(0, WRAP, 1f)
+                )
+            }
+            c.addView(row, lpm(MATCH, WRAP, t = dp(12)))
+        }
         return c
     }
 
@@ -957,7 +1093,10 @@ class MainActivity : Activity() {
                 lpm(MATCH, WRAP, t = dp(8), b = dp(6)))
             col.addView(tv(str(R.string.dust_auto, Dust.KEEP_DAYS), 12f, Pal.MUTED).apply { setPadding(dp(4), 0, 0, dp(8)) })
             for (b in list) {
-                val c = card()
+                val c = card().apply {
+                    background = ripple(rounded(Pal.CARD, dpf(22f), Pal.STROKE, dp(1)))
+                    setOnClickListener { openDustBatch(b) }
+                }
                 val h = hbox()
                 val t = vbox()
                 val title = when {
@@ -967,12 +1106,193 @@ class MainActivity : Activity() {
                 t.addView(tv(title, 15f, bold = true))
                 val whenTxt = " · " + DateUtils.getRelativeTimeSpanString(b.id, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
                 t.addView(tv(many(R.plurals.batch_line, b.count, Fmt.size(b.bytes)) + whenTxt, 12f, Pal.MUTED))
-                h.addView(t, lp(0, WRAP, 1f))
+                t.addView(tv(str(R.string.dust_batch_hint), 11f, Pal.DUST), lpm(WRAP, WRAP, t = dp(3)))
+                h.addView(t, lp(0, WRAP, 1f).apply { marginEnd = dp(10) })
                 h.addView(pill("↺ " + str(R.string.bring_back), Pal.VIOLET) { reverse(b) })
                 c.addView(h)
                 col.addView(c, lpm(MATCH, WRAP, t = dp(10)))
             }
         }
+        setScreen(ScrollView(this).apply { addView(col) })
+    }
+
+    private fun openDustBatch(batch: SnapBatch) {
+        dustBatch = batch
+        dustItems = null
+        showDustBatch(batch)
+    }
+
+    private fun showDustBatch(batch: SnapBatch) {
+        screen = DUST_BATCH
+        val title = batch.label.ifEmpty { str(R.string.app_name) }
+        val items = dustItems
+        val rootBox = vbox().apply { setPadding(0, dp(12), 0, 0) }
+        val whenTxt = " · " + DateUtils.getRelativeTimeSpanString(batch.id, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+        val count = items?.size ?: batch.count
+        val bytes = items?.sumOf { it.size } ?: batch.bytes
+        val sub = tv(many(R.plurals.batch_line, count, Fmt.size(bytes)) + whenTxt, 12f, Pal.MUTED)
+        val top = hbox().apply { setPadding(dp(18), dp(6), dp(18), dp(6)) }
+        top.addView(tv("‹", 34f).apply {
+            contentDescription = str(R.string.back)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(16), dp(4))
+            minWidth = dp(48)
+            minHeight = dp(48)
+            setOnClickListener { showDust() }
+        })
+        val titleCol = vbox()
+        titleCol.addView(tv(title, 21f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        titleCol.addView(sub)
+        top.addView(titleCol, lp(0, WRAP, 1f))
+        rootBox.addView(top)
+
+        if (items == null) {
+            rootBox.addView(tv("…", 15f, Pal.MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(40), 0, 0)
+            }, lp(MATCH, 0, 1f))
+            if (!loadingDustItems) {
+                loadingDustItems = true
+                val vols = volumes()
+                val targetId = batch.id
+                Thread {
+                    val loaded = try { Dust.items(vols, batch) } catch (_: Exception) { emptyList() }
+                    onMain {
+                        loadingDustItems = false
+                        if (dustBatch?.id == targetId) {
+                            dustItems = loaded
+                            if (screen == DUST_BATCH) showDustBatch(batch)
+                        }
+                    }
+                }.start()
+            }
+        } else if (items.isEmpty()) {
+            rootBox.addView(tv(str(R.string.dust_empty_batch), 15f, Pal.MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(24), dp(40), dp(24), 0)
+            }, lp(MATCH, 0, 1f))
+        } else {
+            if (items.size > 1) {
+                val actions = hbox().apply { setPadding(dp(18), dp(4), dp(18), dp(10)) }
+                actions.addView(pill("↺ " + str(R.string.dust_restore_all), Pal.VIOLET) { reverse(batch) })
+                rootBox.addView(actions)
+            }
+            val lv = ListView(this).apply {
+                divider = null
+                setPadding(0, 0, 0, dp(24))
+                clipToPadding = false
+            }
+            lv.adapter = object : BaseAdapter() {
+                override fun getCount() = items.size
+                override fun getItem(pos: Int): Any = items[pos]
+                override fun getItemId(pos: Int) = pos.toLong()
+                override fun getView(pos: Int, convertView: View?, parent: ViewGroup?): View {
+                    val item = items[pos]
+                    val row = hbox().apply {
+                        setPadding(dp(16), dp(8), dp(16), dp(8))
+                        background = ripple(rounded(0, 0f))
+                        setOnClickListener {
+                            previewFile(
+                                path = item.storedPath,
+                                name = item.name,
+                                dir = item.dir,
+                                flags = item.flags,
+                                size = item.size,
+                                mtime = item.mtime,
+                                onRestore = { reverse(batch, setOf(item.storedPath)) }
+                            )
+                        }
+                    }
+                    val box = FrameLayout(this@MainActivity).apply {
+                        background = rounded(Pal.CARD, dpf(12f))
+                        clipToOutline = true
+                    }
+                    val thumb = ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                    val ext = tv("", 11f, Pal.MUTED, true).apply { gravity = Gravity.CENTER }
+                    box.addView(thumb, FrameLayout.LayoutParams(MATCH, MATCH))
+                    box.addView(ext, FrameLayout.LayoutParams(MATCH, MATCH))
+                    if (F.isVisual(item.flags)) {
+                        thumbs.load(thumb, item.storedPath, item.mtime, F.kind(item.flags))
+                    } else {
+                        val dot = item.name.lastIndexOf('.')
+                        ext.text = if (dot >= 0) item.name.substring(dot + 1).take(4).uppercase() else "?"
+                    }
+                    row.addView(box, lp(dp(52), dp(52)).apply { marginEnd = dp(12) })
+                    val texts = vbox()
+                    texts.addView(tv(item.name, 14f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+                    texts.addView(tv("${Fmt.size(item.size)} · ${Fmt.shortDir(item.dir)}", 12f, Pal.MUTED).apply {
+                        maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                    })
+                    row.addView(texts, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                    row.addView(pill("↺", Pal.VIOLET) {
+                        reverse(batch, setOf(item.storedPath))
+                    }.apply {
+                        contentDescription = str(R.string.bring_back)
+                        setPadding(dp(12), dp(8), dp(12), dp(8))
+                    })
+                    return row
+                }
+            }
+            rootBox.addView(lv, lp(MATCH, 0, 1f))
+        }
+        setScreen(rootBox)
+    }
+
+    // ================================================================ settings
+
+    private fun showSettings() {
+        screen = SETTINGS
+        val col = vbox().apply { setPadding(dp(18), dp(12), dp(18), dp(40)) }
+        col.addView(topBar(str(R.string.settings_title), null))
+
+        // Language selector card
+        val langCard = card()
+        langCard.addView(tv(str(R.string.settings_language), 16f, bold = true))
+        langCard.addView(tv(str(R.string.settings_language_desc), 13f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(4), b = dp(12)))
+        val current = Lang.current(this)
+        val options = listOf(
+            Lang.SYSTEM to str(R.string.lang_system),
+            Lang.EN to str(R.string.lang_en),
+            Lang.ES to str(R.string.lang_es),
+        )
+        options.forEachIndexed { idx, (tag, label) ->
+            val selected = current == tag
+            val row = hbox().apply {
+                setPadding(dp(14), dp(13), dp(14), dp(13))
+                background = ripple(
+                    rounded(
+                        if (selected) Pal.VIOLET else Pal.CARD2,
+                        dpf(14f),
+                        if (selected) Pal.VIOLET else Pal.STROKE,
+                        dp(1)
+                    )
+                )
+                isSelected = selected
+                setOnClickListener {
+                    if (Lang.apply(this@MainActivity, tag)) recreate()
+                }
+            }
+            row.addView(tv(label, 15f, if (selected) Pal.BG0 else Pal.TEXT, selected), lp(0, WRAP, 1f))
+            if (selected) row.addView(tv("✓", 16f, Pal.BG0, true))
+            langCard.addView(row, lpm(MATCH, WRAP, t = if (idx == 0) 0 else dp(8)))
+        }
+        col.addView(langCard, lpm(MATCH, WRAP, t = dp(12)))
+
+        // About card
+        val about = card()
+        about.addView(tv(str(R.string.settings_about), 16f, bold = true))
+        val versionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        } catch (_: Exception) { "" }
+        if (versionName.isNotEmpty()) {
+            about.addView(tv(str(R.string.settings_version, versionName), 13f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(6)))
+        }
+        about.addView(tv(str(R.string.footer), 13f, Pal.MUTED), lpm(MATCH, WRAP, t = dp(4)))
+        about.addView(pill(str(R.string.view_source), Pal.CARD2) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL))) } catch (_: Exception) { }
+        }, lpm(WRAP, WRAP, t = dp(12)))
+        col.addView(about, lpm(MATCH, WRAP, t = dp(14)))
+
         setScreen(ScrollView(this).apply { addView(col) })
     }
 
@@ -1005,10 +1325,12 @@ class MainActivity : Activity() {
         val idx = Store.index ?: return IntArray(0)
         val out = ArrayList<Int>()
         for (g in 0 until d.groups) {
-            if (!idx.alive(d.keeper(g))) continue
-            for (k in d.starts[g] + 1 until d.starts[g + 1]) {
+            var keptOne = false
+            for (k in d.starts[g] until d.starts[g + 1]) {
                 val i = d.order[k]
-                if (idx.alive(i) && idx.mtimes[i] < cutoff) out.add(i)
+                if (!idx.alive(i)) continue
+                if (!keptOne) { keptOne = true; continue }
+                if (idx.mtimes[i] < cutoff) out.add(i)
             }
         }
         return out.toIntArray()
@@ -1035,11 +1357,60 @@ class MainActivity : Activity() {
         return out.toIntArray()
     }
 
+    private fun similarCopies(cutoff: Long): IntArray {
+        val s = Store.similar ?: return IntArray(0)
+        val idx = Store.index ?: return IntArray(0)
+        val out = ArrayList<Int>()
+        for (g in 0 until s.groups) {
+            var keptOne = false
+            for (k in s.starts[g] until s.starts[g + 1]) {
+                val i = s.order[k]
+                if (!idx.alive(i)) continue
+                if (!keptOne) { keptOne = true; continue }
+                if (idx.mtimes[i] < cutoff) out.add(i)
+            }
+        }
+        return out.toIntArray()
+    }
+
+    private fun similarListIds(): IntArray {
+        val s = Store.similar ?: return IntArray(0)
+        val idx = Store.index ?: return IntArray(0)
+        val out = ArrayList<Int>()
+        for (g in 0 until s.groups) {
+            var alive = 0
+            for (k in s.starts[g] until s.starts[g + 1]) if (idx.alive(s.order[k])) alive++
+            if (alive < 2) continue
+            if ((s.starts[g] until s.starts[g + 1]).none { idx.alive(s.order[it]) && idx.mtimes[s.order[it]] < similarCutoff }) continue
+            for (k in s.starts[g] until s.starts[g + 1]) {
+                val i = s.order[k]
+                if (idx.alive(i)) out.add(i)
+            }
+        }
+        return out.toIntArray()
+    }
+
+    private fun openSimilar(cutoff: Long) {
+        if (Store.similar == null || Store.index == null) return
+        listIndex = Store.index
+        listTitle = str(R.string.card_similar)
+        dupMode = false
+        similarMode = true
+        similarCutoff = cutoff
+        memesMode = false
+        gridMode = false
+        sortMode = SORT_SIZE_DESC
+        listIds = similarListIds()
+        selected.clear()
+        showList()
+    }
+
     private fun openDups(cutoff: Long) {
         if (Store.dups == null || Store.index == null) return
         listIndex = Store.index
         listTitle = str(R.string.card_dups)
         dupMode = true
+        similarMode = false
         dupCutoff = cutoff
         memesMode = false
         gridMode = false
@@ -1050,11 +1421,30 @@ class MainActivity : Activity() {
         showList()
     }
 
+    private fun openMemes(tier: Int, cutoff: Long) {
+        val idx = Store.index ?: return
+        val m = Store.memes ?: return
+        listIndex = idx
+        listTitle = str(R.string.card_memes)
+        dupMode = false
+        similarMode = false
+        memesMode = true
+        memeTier = tier
+        memesCutoff = cutoff
+        sortMode = SORT_SIZE_DESC
+        selected.clear()
+        val raw = Categories.ids(idx, if (tier == MEMES_SURE) m.sure else m.maybe, cutoff)
+        listIds = sortList(idx, raw, sortMode)
+        gridMode = true
+        showList()
+    }
+
     private fun openList(title: String, ids: IntArray, dups: Boolean, memes: Boolean) {
         val idx = Store.index ?: return
         listIndex = idx
         listTitle = title
         dupMode = dups
+        similarMode = false
         memesMode = memes
         sortMode = SORT_SIZE_DESC
         selected.clear()
@@ -1072,9 +1462,43 @@ class MainActivity : Activity() {
         selInfo = tv("", 13f, Pal.MUTED)
         root.addView(topBar(listTitle, selInfo).apply { setPadding(dp(18), dp(6), dp(18), dp(6)) })
 
+        if (memesMode) {
+            val m = Store.memes
+            if (m != null) {
+                val sureCount = Categories.ids(idx, m.sure, memesCutoff).size
+                val maybeCount = Categories.ids(idx, m.maybe, memesCutoff).size
+                val tierRow = hbox().apply { setPadding(dp(16), 0, dp(16), dp(8)) }
+                val onSure = memeTier == MEMES_SURE
+                tierRow.addView(
+                    pill(
+                        str(R.string.memes_sure_chip, nf.format(sureCount)),
+                        if (onSure) Pal.VIOLET else Pal.CARD,
+                        if (onSure) Pal.BG0 else Pal.MUTED
+                    ) {
+                        if (memeTier != MEMES_SURE) openMemes(MEMES_SURE, memesCutoff)
+                    }.apply { isSelected = onSure; textSize = 13f; setPadding(dp(14), dp(8), dp(14), dp(8)) },
+                    lp(WRAP, WRAP).apply { marginEnd = dp(8) }
+                )
+                val onMaybe = memeTier == MEMES_MAYBE
+                tierRow.addView(
+                    pill(
+                        str(R.string.memes_maybe_chip, nf.format(maybeCount)),
+                        if (onMaybe) Pal.VIOLET else Pal.CARD,
+                        if (onMaybe) Pal.BG0 else Pal.MUTED
+                    ) {
+                        if (memeTier != MEMES_MAYBE) openMemes(MEMES_MAYBE, memesCutoff)
+                    }.apply { isSelected = onMaybe; textSize = 13f; setPadding(dp(14), dp(8), dp(14), dp(8)) },
+                    lp(WRAP, WRAP)
+                )
+                root.addView(tierRow)
+            }
+        }
+
         val tip = when {
             dupMode -> R.string.tip_dups
-            memesMode -> R.string.tip_memes
+            similarMode -> R.string.tip_similar
+            memesMode && memeTier == MEMES_SURE -> R.string.tip_memes_sure
+            memesMode -> R.string.tip_memes_maybe
             else -> R.string.tip_default
         }
         root.addView(tv(str(tip), 12f, Pal.MUTED).apply { setPadding(dp(20), 0, dp(20), dp(8)) })
@@ -1082,7 +1506,7 @@ class MainActivity : Activity() {
         val chips = hbox().apply { setPadding(dp(16), 0, dp(16), dp(10)) }
         chips.addView(pill(str(R.string.sel_all), Pal.CARD) { selectAll(true) }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
         chips.addView(pill(str(R.string.sel_none), Pal.CARD) { selectAll(false) }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-        if (!dupMode) {
+        if (!dupMode && !similarMode) {
             lateinit var sortChip: View
             sortChip = pill(str(R.string.sort_label, str(SORT_LABELS[sortMode])), Pal.CARD) { pickSort(sortChip) }
             chips.addView(sortChip)
@@ -1239,26 +1663,165 @@ class MainActivity : Activity() {
 
     // ================================================================ preview
 
+    private fun openExternal(path: String, kind: Int) {
+        val file = File(path)
+        Thread {
+            if (!file.isFile) {
+                onMain { toast(str(R.string.file_missing)) }
+                return@Thread
+            }
+            val resolved = FileShareProvider.resolveOpenUri(applicationContext, file, kind)
+            onMain {
+                if (resolved == null) { toast(str(R.string.cant_open)); return@onMain }
+                val (uri, mime) = resolved
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try { startActivity(intent) }
+                catch (_: Exception) { toast(str(R.string.cant_open)) }
+            }
+        }.start()
+    }
+
+    private fun detailRow(label: String, value: String): View = hbox().apply {
+        gravity = Gravity.TOP
+        setPadding(0, dp(3), 0, dp(3))
+        addView(tv(label, 12f, Pal.MUTED).apply {
+            setPadding(0, 0, dp(10), 0)
+        }, lp(dp(112), WRAP))
+        addView(tv(value, 12f, Pal.TEXT).apply {
+            setTextIsSelectable(true)
+        }, lp(0, WRAP, 1f))
+    }
+
+    private fun populateDetails(container: LinearLayout, kind: Int, dir: String, d: FileDetails) {
+        container.removeAllViews()
+        container.addView(tv(str(R.string.details_title), 12f, Pal.MUTED, true).apply {
+            setPadding(0, 0, 0, dp(4))
+        })
+        if (kind == F.K_IMAGE || kind == F.K_GIF) {
+            d.exifOriginal?.let { container.addView(detailRow(str(R.string.details_exif_original), it.format())) }
+            d.exifDigitized?.let { container.addView(detailRow(str(R.string.details_exif_digitized), it.format())) }
+            d.exifModified?.let { container.addView(detailRow(str(R.string.details_exif_modified), it.format())) }
+            if (d.exifChecked && !d.hasExifDates) {
+                container.addView(tv(str(R.string.details_exif_none), 12f, Pal.MUTED).apply {
+                    setPadding(0, dp(2), 0, dp(4))
+                })
+            }
+            d.camera?.let { container.addView(detailRow(str(R.string.details_camera), it)) }
+        }
+        if (kind == F.K_VIDEO || kind == F.K_AUDIO) {
+            if (d.durationMs > 0L) container.addView(detailRow(str(R.string.details_duration), formatDuration(d.durationMs)))
+            d.mediaDate?.let { container.addView(detailRow(str(R.string.details_media_date), it.format())) }
+            d.mediaTitle?.let { container.addView(detailRow(str(R.string.details_media_title), it)) }
+            d.mediaArtist?.let { container.addView(detailRow(str(R.string.details_media_artist), it)) }
+            d.mediaAlbum?.let { container.addView(detailRow(str(R.string.details_media_album), it)) }
+        }
+        if (d.width > 0 && d.height > 0) {
+            container.addView(detailRow(str(R.string.details_dimensions), "${nf.format(d.width)} × ${nf.format(d.height)} px"))
+        }
+        d.fileCreatedMs?.let { container.addView(detailRow(str(R.string.details_file_created), Fmt.dateTime(it))) }
+        d.fileModifiedMs?.let { container.addView(detailRow(str(R.string.details_file_modified), Fmt.dateTime(it))) }
+        container.addView(detailRow(str(R.string.details_size), str(R.string.details_size_bytes, Fmt.size(d.sizeBytes), nf.format(d.sizeBytes))))
+        container.addView(detailRow(str(R.string.details_type), d.mimeType))
+        container.addView(detailRow(str(R.string.details_folder), dir))
+    }
+
     private fun preview(i: Int) {
         val idx = listIndex ?: return
-        val path = idx.path(i)
-        val kind = F.kind(idx.flags[i])
+        previewFile(idx.path(i), idx.name(i), idx.dir(i), idx.flags[i], idx.sizes[i], idx.mtimes[i])
+    }
+
+    private fun previewFile(
+        path: String,
+        name: String,
+        dir: String,
+        flags: Int,
+        size: Long,
+        mtime: Long,
+        onRestore: (() -> Unit)? = null,
+    ) {
+        val kind = F.kind(flags)
+        val visual = F.isVisual(flags)
+
         val box = vbox().apply { setPadding(dp(18), dp(18), dp(18), dp(8)) }
-        val iv = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
+        val iv = ImageView(this).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            maxHeight = dp(340)
+            if (visual) {
+                contentDescription = str(R.string.open_gallery)
+                isClickable = true
+                setOnClickListener { openExternal(path, kind) }
+            }
+        }
         box.addView(iv, lp(MATCH, WRAP))
-        box.addView(tv("${idx.name(i)}\n${Fmt.size(idx.sizes[i])} · ${Fmt.date(idx.mtimes[i])}\n${Fmt.shortDir(idx.dir(i))}", 13f, Pal.MUTED).apply {
-            setPadding(0, dp(10), 0, 0)
+
+        // Video stills strip (populated progressively when previewing a video)
+        val stillsLabel = tv(str(R.string.video_stills_loading), 12f, Pal.MUTED, true).apply {
+            setPadding(0, dp(10), 0, dp(6))
+            visibility = if (kind == F.K_VIDEO) View.VISIBLE else View.GONE
+        }
+        val stillsRow = hbox()
+        val stillsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(stillsRow)
+        }
+        if (kind == F.K_VIDEO) {
+            box.addView(stillsLabel)
+            box.addView(stillsScroll, lp(MATCH, WRAP))
+        }
+
+        // File name and concise subtitle
+        box.addView(tv(name, 15f, Pal.TEXT, true).apply {
+            setPadding(0, dp(12), 0, 0)
             setTextIsSelectable(true)
         })
+        box.addView(tv("${Fmt.size(size)} · ${Fmt.shortDir(dir)}", 12f, Pal.MUTED).apply {
+            setPadding(0, dp(2), 0, dp(10))
+            setTextIsSelectable(true)
+        })
+
+        // Detailed metadata card (EXIF / media / filesystem dates)
+        val detailsCard = vbox().apply {
+            background = rounded(Pal.BG1, dpf(14f), Pal.STROKE, dp(1))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        populateDetails(
+            detailsCard, kind, dir,
+            FileDetails(
+                sizeBytes = size,
+                fileCreatedMs = null,
+                fileModifiedMs = mtime.takeIf { it > 0L },
+                mimeType = mimeTypeFor(name, kind)
+            )
+        )
+        box.addView(detailsCard, lp(MATCH, WRAP))
+
         val scroll = ScrollView(this).apply { addView(box); background = rounded(Pal.CARD, dpf(24f)) }
 
         var player: MediaPlayer? = null
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val openLabel = str(if (visual) R.string.open_gallery else R.string.open_file)
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setView(scroll)
             .setPositiveButton(str(R.string.close), null)
-        if (kind == F.K_AUDIO) builder.setNeutralButton(str(R.string.play), null)
+        when {
+            onRestore != null -> {
+                builder.setNeutralButton(openLabel, null)
+                builder.setNegativeButton(str(R.string.bring_back)) { _, _ -> onRestore() }
+            }
+            kind == F.K_AUDIO -> {
+                builder.setNeutralButton(str(R.string.play), null)
+                builder.setNegativeButton(openLabel, null)
+            }
+            else -> builder.setNeutralButton(openLabel, null)
+        }
         val dialog = builder.create()
         dialog.setOnDismissListener {
+            cancelled.set(true)
             player?.release(); player = null
             if (previewDialog === dialog) previewDialog = null
         }
@@ -1266,7 +1829,11 @@ class MainActivity : Activity() {
         previewDialog = dialog
         dialog.show()
 
-        if (kind == F.K_AUDIO) {
+        // Override click listeners so opening an external app keeps the preview dialog underneath.
+        val openBtn = dialog.getButton(if (onRestore == null && kind == F.K_AUDIO) AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_NEUTRAL)
+        openBtn?.setOnClickListener { openExternal(path, kind) }
+
+        if (kind == F.K_AUDIO && onRestore == null) {
             val b = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             // Only touch the player that is current: a released one may still deliver a late callback.
             fun stopped(mp: MediaPlayer, failed: Boolean) {
@@ -1295,11 +1862,91 @@ class MainActivity : Activity() {
             }
         }
 
-        if (F.isVisual(idx.flags[i])) {
+        // Load detailed filesystem, EXIF, and media metadata off the main thread.
+        val dupIdx = if (onRestore == null) listIndex else null
+        val dupRes = if (onRestore == null) Store.dups else null
+        Thread {
+            val details = readFileDetails(path, name, kind, size, mtime)
+            val dupStatus = if (dupIdx != null && dupRes != null) {
+                val match = (0 until dupIdx.count).firstOrNull { dupIdx.path(it) == path }
+                if (match != null) {
+                    val g = if (match < dupRes.groupOf.size) dupRes.groupOf[match] else -1
+                    if (g >= 0) {
+                        if (dupRes.keep.get(match)) str(R.string.dup_status_original, g + 1)
+                        else str(R.string.dup_status_copy, g + 1)
+                    } else null
+                } else null
+            } else null
+            onMain {
+                if (!cancelled.get() && dialog.isShowing) {
+                    populateDetails(detailsCard, kind, dir, details)
+                    if (dupStatus != null) detailsCard.addView(detailRow(str(R.string.card_dups), dupStatus))
+                }
+            }
+        }.start()
+
+        if (kind == F.K_VIDEO) {
+            val mainMax = minOf(resources.displayMetrics.widthPixels, 720)
+            val stillCards = ArrayList<FrameLayout>()
+            var selectedStill = -1
+            fun selectStill(pos: Int, still: VideoStill) {
+                if (selectedStill in stillCards.indices) {
+                    stillCards[selectedStill].foreground = null
+                }
+                selectedStill = pos
+                stillCards[pos].foreground = rounded(0, dpf(8f), Pal.DUST, dp(2))
+                iv.setImageBitmap(still.bitmap)
+            }
+            Thread {
+                var gotAny = false
+                loadVideoStills(
+                    path = path,
+                    count = 5,
+                    maxDim = mainMax,
+                    cancelled = { cancelled.get() }
+                ) { still ->
+                    gotAny = true
+                    onMain {
+                        if (cancelled.get() || !dialog.isShowing) return@onMain
+                        val pos = stillCards.size
+                        val card = FrameLayout(this).apply {
+                            background = rounded(Pal.BG1, dpf(8f))
+                            clipToOutline = true
+                        }
+                        val thumbIv = ImageView(this).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            setImageBitmap(still.bitmap)
+                        }
+                        card.addView(thumbIv, FrameLayout.LayoutParams(MATCH, MATCH))
+                        val timeTv = tv(formatDuration(still.timeMs), 10f, Pal.TEXT, true).apply {
+                            setPadding(dp(5), dp(1), dp(5), dp(2))
+                            background = rounded(0x99000000.toInt(), dpf(4f))
+                        }
+                        card.addView(timeTv, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
+                            setMargins(0, 0, dp(3), dp(3))
+                        })
+                        card.contentDescription = formatDuration(still.timeMs)
+                        card.setOnClickListener { selectStill(pos, still) }
+                        stillCards.add(card)
+                        stillsRow.addView(card, lp(dp(84), dp(56)).apply { marginEnd = dp(6) })
+                        if (pos == 0) {
+                            stillsLabel.text = str(R.string.video_stills)
+                            stillsScroll.visibility = View.VISIBLE
+                            selectStill(0, still)
+                        }
+                    }
+                }
+                if (!gotAny) {
+                    onMain {
+                        if (!cancelled.get() && dialog.isShowing) stillsLabel.visibility = View.GONE
+                    }
+                }
+            }.start()
+        } else if (visual) {
             val max = resources.displayMetrics.widthPixels
             Thread {
                 val bmp = thumbnail(path, kind, max)
-                if (bmp != null) onMain { iv.setImageBitmap(bmp) }
+                if (bmp != null) onMain { if (!cancelled.get() && dialog.isShowing) iv.setImageBitmap(bmp) }
             }.start()
         }
     }
@@ -1382,12 +2029,22 @@ class MainActivity : Activity() {
                 h.name.text = name
                 h.meta.text = "${Fmt.size(idx.sizes[i])} · ${Fmt.date(idx.mtimes[i])} · ${Fmt.shortDir(idx.dir(i))}"
                 val d = Store.dups
-                if (dupMode && d != null) {
-                    val keep = d.keep.get(i)
-                    h.badge.visibility = View.VISIBLE
-                    h.badge.text = str(if (keep) R.string.group_original else R.string.group_copy, d.groupOf[i] + 1)
-                    h.badge.setTextColor(if (keep) Pal.GOOD else Pal.EMBER)
-                } else h.badge.visibility = View.GONE
+                val sim = Store.similar
+                when {
+                    dupMode && d != null -> {
+                        val keep = d.keep.get(i)
+                        h.badge.visibility = View.VISIBLE
+                        h.badge.text = str(if (keep) R.string.group_original else R.string.group_copy, d.groupOf[i] + 1)
+                        h.badge.setTextColor(if (keep) Pal.GOOD else Pal.EMBER)
+                    }
+                    similarMode && sim != null -> {
+                        val keep = sim.keep.get(i)
+                        h.badge.visibility = View.VISIBLE
+                        h.badge.text = str(if (keep) R.string.group_similar_keep else R.string.group_similar_copy, sim.groupOf[i] + 1)
+                        h.badge.setTextColor(if (keep) Pal.GOOD else Pal.EMBER)
+                    }
+                    else -> h.badge.visibility = View.GONE
+                }
             }
             if (F.isVisual(f)) {
                 h.ext.text = ""

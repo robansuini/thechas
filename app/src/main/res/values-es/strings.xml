@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="perm_title">Un permiso para ver tus archivos</string>
+    <string name="perm_body">Android necesita \"Acceso a todos los archivos\" para que The Chas! pueda encontrar duplicados, memes y multimedia de WhatsApp.\n\nTodo ocurre en tu móvil. La app no tiene permiso de Internet, así que nada sale nunca del dispositivo.</string>
+    <string name="perm_button">Conceder acceso</string>
+    <string name="perm_by_hand">Abre Ajustes, busca \"Acceso a todos los archivos\" y permítelo para The Chas!</string>
+
+    <string name="scan">Escanear mi móvil</string>
+    <string name="rescan">Escanear de nuevo</string>
+    <string name="cancel">Cancelar</string>
+    <string name="storage_used">%1$s de %2$s usados</string>
+    <string name="storage_freeable">%1$s fáciles de liberar</string>
+    <string name="storage_free">%1$s libres</string>
+    <string name="storage_free_after">%1$s libres, %2$s tras limpiar</string>
+    <string name="scanned_summary">%1$s archivos · %2$s · escaneado en %3$s s</string>
+    <string name="scanned_summary_ago">%1$s archivos · %2$s · escaneado %3$s</string>
+
+    <string name="status_scanning">Escaneando… %1$s archivos · %2$s</string>
+    <string name="status_dups">Buscando duplicados · %1$s %2$s/%3$s</string>
+    <string name="phase_prepare">preparando</string>
+    <string name="phase_compare">comparando</string>
+    <string name="phase_verify">verificando</string>
+    <string name="status_memes">Analizando imágenes %1$s/%2$s</string>
+    <string name="status_similar">Buscando fotos similares %1$s/%2$s</string>
+    <string name="status_snap">Chasquido… %1$s/%2$s</string>
+    <string name="status_reverse">Chasquido inverso… %1$s archivos de vuelta</string>
+    <string name="status_sweep">Barriendo polvo… %1$s archivos · %2$s</string>
+    <string name="status_systrash">Vaciando papelera del sistema… %1$s archivos · %2$s</string>
+    <string name="scan_channel_name">Escaneo</string>
+    <string name="scan_channel_desc">Muestra el progreso mientras se escanea el móvil en segundo plano</string>
+    <string name="scan_notif_title">Escaneando tu móvil…</string>
+    <string name="scan_notif_starting">Preparando escaneo…</string>
+    <string name="scan_done_notif_title">Escaneo completado</string>
+    <string name="scan_done_notif_body">Toca para revisar duplicados y memes</string>
+
+    <string name="age_all">Todo</string>
+    <string name="age_1m">&gt; 1 mes</string>
+    <string name="age_3m">&gt; 3 meses</string>
+    <string name="age_6m">&gt; 6 meses</string>
+    <string name="age_1y">&gt; 1 año</string>
+
+    <string name="sec_quick">Chasquidos rápidos</string>
+    <string name="sec_whatsapp">WhatsApp</string>
+    <string name="sec_more">Otros archivos</string>
+
+    <string name="card_dups">Duplicados</string>
+    <plurals name="card_dups_sub">
+        <item quantity="one">%1$s copia extra · %2$s</item>
+        <item quantity="many">%1$s copias extra · %2$s</item>
+        <item quantity="other">%1$s copias extra · %2$s</item>
+    </plurals>
+    <string name="card_dups_none">No se encontraron duplicados</string>
+    <string name="card_dups_none_old">No hay copias extra tan antiguas</string>
+    <plurals name="card_dups_hold">
+        <item quantity="one">Mantén para el chasquido · %1$s copia · %2$s</item>
+        <item quantity="many">Mantén para el chasquido · %1$s copias · %2$s</item>
+        <item quantity="other">Mantén para el chasquido · %1$s copias · %2$s</item>
+    </plurals>
+    <string name="card_dups_rule">Se conserva un original por grupo: primero la copia de la cámara, luego la que no sea de WhatsApp ni Descargas y, por último, la más antigua.</string>
+    <string name="card_similar">Fotos similares</string>
+    <plurals name="card_similar_sub">
+        <item quantity="one">%1$s copia similar · %2$s</item>
+        <item quantity="many">%1$s copias similares · %2$s</item>
+        <item quantity="other">%1$s copias similares · %2$s</item>
+    </plurals>
+    <string name="card_similar_none">No se encontraron fotos similares</string>
+    <string name="card_similar_missing">Encuentra copias idénticas con distinta cabecera o compresión.</string>
+    <string name="card_similar_run">Analizar</string>
+    <string name="tip_similar">Fotos visualmente similares (puede haber copias con metadatos distintos, recomprimidas o en ráfaga). Revísalas antes del chasquido. Mantén pulsado para previsualizar.</string>
+    <string name="group_similar_keep">Grupo %1$d · conservar</string>
+    <string name="group_similar_copy">Grupo %1$d · similar</string>
+    <string name="card_memes">Posibles memes</string>
+    <string name="memes_sure">Casi seguros</string>
+    <string name="memes_maybe">Dudosos</string>
+    <string name="memes_sure_chip">Casi seguros · %1$s</string>
+    <string name="memes_maybe_chip">Dudosos · %1$s</string>
+    <string name="memes_sub_both">%1$s casi seguros · %2$s dudosos · %3$s</string>
+    <string name="memes_sub_sure">%1$s casi seguros · %2$s</string>
+    <string name="memes_sub_maybe">%1$s dudosos · %2$s</string>
+    <string name="memes_none">No se encontraron posibles memes</string>
+    <string name="card_systrash">Papelera del sistema</string>
+    <string name="card_systrash_sub">Archivos dejados por Files de Google y apps de galería. Vaciarla los borra para siempre.</string>
+    <string name="card_systrash_hold">Mantén para vaciar · %1$s</string>
+    <string name="analyzing">analizando…</string>
+    <string name="review">Revisar</string>
+    <string name="nothing_here">Nada que limpiar aquí</string>
+    <string name="items">%1$s · %2$s</string>
+
+    <string name="cat_wa_img_in">Imágenes recibidas</string>
+    <string name="cat_wa_img_out">Imágenes enviadas</string>
+    <string name="cat_wa_vid_in">Vídeos recibidos</string>
+    <string name="cat_wa_vid_out">Vídeos enviados</string>
+    <string name="cat_wa_gifs">GIF</string>
+    <string name="cat_wa_stickers">Stickers</string>
+    <string name="cat_wa_voice">Notas de voz</string>
+    <string name="cat_wa_audio">Audio</string>
+    <string name="cat_wa_docs">Documentos</string>
+    <string name="cat_wa_vnotes">Notas de vídeo</string>
+    <string name="cat_wa_status">Estados vistos</string>
+    <string name="cat_screens">Capturas</string>
+    <string name="cat_downloads">Descargas</string>
+    <string name="cat_apk">Instaladores APK</string>
+    <string name="cat_big">Archivos grandes</string>
+    <string name="cat_telegram">Telegram</string>
+    <string name="cat_thumbs">Cachés de miniaturas</string>
+
+    <plurals name="dust_summary">
+        <item quantity="one">%1$s archivo · %2$s en polvo</item>
+        <item quantity="many">%1$s archivos · %2$s en polvo</item>
+        <item quantity="other">%1$s archivos · %2$s en polvo</item>
+    </plurals>
+    <string name="dust_empty">Aún no hay polvo. Los archivos del chasquido esperan aquí al menos %1$d días para que puedas recuperarlos.</string>
+    <string name="dust_auto">El polvo de más de %1$d días se barre al abrir la app.</string>
+    <string name="dust_history">Historial de chasquidos</string>
+    <string name="dust_sweep_hold">Mantén para barrer todo · libera %1$s</string>
+    <string name="dust_swept">Polvo barrido: %1$s liberados</string>
+    <string name="dust_auto_swept">Polvo antiguo barrido: %1$s liberados</string>
+    <string name="dust_title">Polvo</string>
+    <string name="bring_back">Recuperar</string>
+    <string name="dust_batch_hint">Toca para ver los archivos</string>
+    <string name="dust_restore_all">Recuperar todo</string>
+    <string name="dust_empty_batch">No quedan archivos en este chasquido.</string>
+    <plurals name="batch_line">
+        <item quantity="one">%1$s archivo · %2$s</item>
+        <item quantity="many">%1$s archivos · %2$s</item>
+        <item quantity="other">%1$s archivos · %2$s</item>
+    </plurals>
+
+    <string name="reverse_snap">Chasquido inverso</string>
+    <plurals name="reverse_sub">
+        <item quantity="one">%1$s archivo · %2$s · %3$s</item>
+        <item quantity="many">%1$s archivos · %2$s · %3$s</item>
+        <item quantity="other">%1$s archivos · %2$s · %3$s</item>
+    </plurals>
+    <plurals name="reversed">
+        <item quantity="one">Chasquido inverso: volvió %1$s archivo</item>
+        <item quantity="many">Chasquido inverso: volvieron %1$s archivos</item>
+        <item quantity="other">Chasquido inverso: volvieron %1$s archivos</item>
+    </plurals>
+    <string name="not_restored">No se pudieron recuperar %1$s</string>
+    <string name="reversed_renamed">Algunos tienen un nombre nuevo porque el suyo estaba ocupado o no está permitido.</string>
+    <string name="reversed_rescan">Escanea de nuevo para ver en las listas los archivos recuperados.</string>
+
+    <string name="snap_hold">Mantén para el chasquido · %1$s · %2$s</string>
+    <string name="snap_hold_none">Selecciona archivos</string>
+    <string name="hold_hint">Sigue manteniendo para el chasquido. Puedes deshacerlo.</string>
+    <string name="hold_hint_permanent">Sigue manteniendo para borrar estos archivos para siempre</string>
+    <string name="covered">Otra app se está mostrando encima de esta. Ciérrala e inténtalo de nuevo.</string>
+    <plurals name="snap_done">
+        <item quantity="one">Chasquido: %1$s archivo convertido en polvo · %2$s</item>
+        <item quantity="many">Chasquido: %1$s archivos convertidos en polvo · %2$s</item>
+        <item quantity="other">Chasquido: %1$s archivos convertidos en polvo · %2$s</item>
+    </plurals>
+    <string name="not_moved">No se pudieron mover %1$s</string>
+    <plurals name="left_changed">
+        <item quantity="one">Se quedó %1$s archivo: cambió él o su original desde el escaneo. Escanea de nuevo para verlo actualizado.</item>
+        <item quantity="many">Se quedaron %1$s archivos: cambiaron ellos o sus originales desde el escaneo. Escanea de nuevo para verlos actualizados.</item>
+        <item quantity="other">Se quedaron %1$s archivos: cambiaron ellos o sus originales desde el escaneo. Escanea de nuevo para verlos actualizados.</item>
+    </plurals>
+    <string name="undo">Deshacer</string>
+
+    <string name="sel_info">%1$s de %2$s seleccionados · %3$s</string>
+    <string name="sel_all">Todo</string>
+    <string name="sel_none">Nada</string>
+    <string name="selected">Seleccionado</string>
+    <string name="not_selected">No seleccionado</string>
+    <string name="back">Atrás</string>
+    <string name="sort_size">Más grandes primero</string>
+    <string name="sort_date">Más antiguos primero</string>
+    <string name="sort_small">Más pequeños primero</string>
+    <string name="sort_new">Más recientes primero</string>
+    <string name="sort_name">Nombre A–Z</string>
+    <string name="sort_type">Tipo</string>
+    <string name="sort_label">Orden: %1$s</string>
+    <string name="tip_dups">Las copias están seleccionadas y los originales no. Mantén pulsado para previsualizar.</string>
+    <string name="tip_memes">Una estimación según la forma, el tamaño y cuántas veces llegó una imagen. Revísala antes del chasquido. Mantén pulsado para previsualizar.</string>
+    <string name="tip_memes_sure">GIF e imágenes con señales claras de meme (barras de texto, marcos, gráficos planos). Mantén pulsado para previsualizar.</string>
+    <string name="tip_memes_maybe">Coincidencias menos seguras (puede haber fotos cuadradas o reenviadas). Revísalas antes del chasquido. Mantén pulsado para previsualizar.</string>
+    <string name="tip_default">Toca para seleccionar · mantén pulsado para previsualizar</string>
+    <string name="group_original">Grupo %1$d · original</string>
+    <string name="group_copy">Grupo %1$d · copia</string>
+    <plurals name="warn_full_groups">
+        <item quantity="one">Cuidado: en %1$s grupo están seleccionadas todas las copias.</item>
+        <item quantity="many">Cuidado: en %1$s grupos están seleccionadas todas las copias.</item>
+        <item quantity="other">Cuidado: en %1$s grupos están seleccionadas todas las copias.</item>
+    </plurals>
+
+    <string name="play">Reproducir</string>
+    <string name="stop">Detener</string>
+    <string name="close">Cerrar</string>
+    <string name="cant_play">Este archivo no se puede reproducir</string>
+    <string name="open_gallery">Abrir en la galería</string>
+    <string name="open_file">Abrir</string>
+    <string name="cant_open">Ninguna app puede abrir este archivo</string>
+    <string name="file_missing">Este archivo ya no existe</string>
+    <string name="video_stills">Fotogramas</string>
+    <string name="video_stills_loading">Cargando fotogramas…</string>
+    <string name="details_title">Detalles del archivo</string>
+    <string name="details_size">Tamaño</string>
+    <string name="details_size_bytes">%1$s (%2$s bytes)</string>
+    <string name="details_type">Tipo</string>
+    <string name="details_dimensions">Dimensiones</string>
+    <string name="details_duration">Duración</string>
+    <string name="details_camera">Cámara</string>
+    <string name="details_exif_original">Captura (EXIF)</string>
+    <string name="details_exif_digitized">Digitalizada (EXIF)</string>
+    <string name="details_exif_modified">Modificada (EXIF)</string>
+    <string name="details_exif_none">Sin fechas EXIF en este archivo</string>
+    <string name="details_media_date">Grabado</string>
+    <string name="details_media_title">Título</string>
+    <string name="details_media_artist">Artista</string>
+    <string name="details_media_album">Álbum</string>
+    <string name="details_file_created">Creación archivo</string>
+    <string name="details_file_modified">Modificación archivo</string>
+    <string name="details_folder">Carpeta</string>
+    <string name="dup_status_original">Grupo %1$d (original)</string>
+    <string name="dup_status_copy">Grupo %1$d (copia)</string>
+
+    <string name="wa_note_title">Chats y grupos de WhatsApp</string>
+    <string name="wa_note">WhatsApp no guarda en tus carpetas de qué chat vino cada archivo. Ese vínculo vive en su base de datos privada y cifrada, así que ninguna otra app puede filtrar por grupo. Para limpiar por chat, ve a WhatsApp › Ajustes › Almacenamiento y datos › Administrar almacenamiento. Después vuelve aquí para duplicados y memes.</string>
+    <string name="open_whatsapp">Abrir WhatsApp</string>
+    <string name="footer">Software libre bajo la GPLv3</string>
+    <string name="view_source">Código fuente</string>
+    <string name="list_outdated">El nuevo escaneo está listo. Abre la lista de nuevo para verla actualizada.</string>
+    <string name="busy">Espera a que termine la tarea actual</string>
+    <string name="systrash_done">Papelera del sistema vaciada: %1$s liberados</string>
+    <plurals name="systrash_changed">
+        <item quantity="one">%1$s archivo cambió desde el escaneo y se quedó. Escanea de nuevo para verlo actualizado.</item>
+        <item quantity="many">%1$s archivos cambiaron desde el escaneo y se quedaron. Escanea de nuevo para verlos actualizados.</item>
+        <item quantity="other">%1$s archivos cambiaron desde el escaneo y se quedaron. Escanea de nuevo para verlos actualizados.</item>
+    </plurals>
+    <string name="no_copies">No quedan copias para el chasquido</string>
+
+    <string name="settings_title">Ajustes</string>
+    <string name="settings_language">Idioma</string>
+    <string name="settings_language_desc">Elige el idioma de The Chas!</string>
+    <string name="lang_system">Predeterminado del sistema</string>
+    <string name="lang_en">English</string>
+    <string name="lang_es">Español</string>
+    <string name="settings_about">Acerca de</string>
+    <string name="settings_version">Versión %1$s</string>
+</resources>

@@ -42,12 +42,19 @@ fun writeChecked(dir: File, name: String, format: Int, body: (DataOutputStream) 
 }
 
 /** What [body] reads from a file of [writeChecked], or null if it is absent, damaged or in another format. */
-fun <T> readChecked(dir: File, name: String, format: Int, body: (DataInputStream) -> T): T? = try {
+fun <T> readChecked(dir: File, name: String, format: Int, body: (DataInputStream) -> T): T? =
+    readCheckedVersioned(dir, name) { f, inp -> if (f == format) body(inp) else null }
+
+/**
+ * Like [readChecked], but passes the saved format number to [body] so minor updates can migrate
+ * older files instead of throwing away previous scans or fingerprints.
+ */
+fun <T> readCheckedVersioned(dir: File, name: String, body: (Int, DataInputStream) -> T?): T? = try {
     val f = File(dir, name)
     // Checked whole before reading any of it: a damaged length could ask for gigabytes.
     if (!f.isFile || !intact(f)) null
     else DataInputStream(f.inputStream().buffered(64 * 1024)).use { inp ->
-        if (inp.readInt() != MAGIC || inp.readInt() != format) null else body(inp)
+        if (inp.readInt() != MAGIC) null else body(inp.readInt(), inp)
     }
 } catch (e: Throwable) { null }
 

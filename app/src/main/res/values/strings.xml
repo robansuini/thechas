@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">The Chas!</string>
+    <string name="app_name" translatable="false">The Chas!</string>
 
     <string name="perm_title">One permission to see your files</string>
     <string name="perm_body">Android needs \"All files access\" so The Chas! can find duplicates, memes and WhatsApp media.\n\nEverything happens on your phone. The app has no Internet permission, so nothing ever leaves the device.</string>
@@ -23,10 +23,17 @@
     <string name="phase_compare">comparing</string>
     <string name="phase_verify">verifying</string>
     <string name="status_memes">Looking at images %1$s/%2$s</string>
+    <string name="status_similar">Finding similar photos %1$s/%2$s</string>
     <string name="status_snap">Snap… %1$s/%2$s</string>
     <string name="status_reverse">Reverse snap… %1$s files back</string>
     <string name="status_sweep">Sweeping dust… %1$s files · %2$s</string>
     <string name="status_systrash">Emptying system trash… %1$s files · %2$s</string>
+    <string name="scan_channel_name">Scanning</string>
+    <string name="scan_channel_desc">Shows progress while scanning your phone in the background</string>
+    <string name="scan_notif_title">Scanning your phone…</string>
+    <string name="scan_notif_starting">Preparing scan…</string>
+    <string name="scan_done_notif_title">Scan complete</string>
+    <string name="scan_done_notif_body">Tap to review duplicates and memes</string>
 
     <string name="age_all">All</string>
     <string name="age_1m">&gt; 1 month</string>
@@ -50,7 +57,26 @@
         <item quantity="other">Hold to snap %1$s copies · %2$s</item>
     </plurals>
     <string name="card_dups_rule">One original per group stays: the camera copy first, then the one not from WhatsApp or Downloads, then the oldest.</string>
+    <string name="card_similar">Similar photos</string>
+    <plurals name="card_similar_sub">
+        <item quantity="one">%1$s similar copy · %2$s</item>
+        <item quantity="other">%1$s similar copies · %2$s</item>
+    </plurals>
+    <string name="card_similar_none">No similar photos found</string>
+    <string name="card_similar_missing">Find visually identical copies with different headers or compression.</string>
+    <string name="card_similar_run">Analyze</string>
+    <string name="tip_similar">Visually similar photos (may include metadata-changed copies, recompressed images or burst shots). Review before snapping. Long-press to preview.</string>
+    <string name="group_similar_keep">Group %1$d · keep</string>
+    <string name="group_similar_copy">Group %1$d · similar</string>
     <string name="card_memes">Probable memes</string>
+    <string name="memes_sure">Almost sure</string>
+    <string name="memes_maybe">Uncertain</string>
+    <string name="memes_sure_chip">Almost sure · %1$s</string>
+    <string name="memes_maybe_chip">Uncertain · %1$s</string>
+    <string name="memes_sub_both">%1$s almost sure · %2$s uncertain · %3$s</string>
+    <string name="memes_sub_sure">%1$s almost sure · %2$s</string>
+    <string name="memes_sub_maybe">%1$s uncertain · %2$s</string>
+    <string name="memes_none">No probable memes found</string>
     <string name="card_systrash">System trash</string>
     <string name="card_systrash_sub">Left behind by Files by Google and gallery apps. Emptying it deletes them for good.</string>
     <string name="card_systrash_hold">Hold to empty · %1$s</string>
@@ -89,6 +115,9 @@
     <string name="dust_auto_swept">Old dust swept: %1$s freed</string>
     <string name="dust_title">Dust</string>
     <string name="bring_back">Bring back</string>
+    <string name="dust_batch_hint">Tap to inspect files</string>
+    <string name="dust_restore_all">Bring all back</string>
+    <string name="dust_empty_batch">No files left in this snap.</string>
     <plurals name="batch_line">
         <item quantity="one">%1$s file · %2$s</item>
         <item quantity="other">%1$s files · %2$s</item>
@@ -138,6 +167,8 @@
     <string name="sort_label">Sort: %1$s</string>
     <string name="tip_dups">Copies are selected, originals are not. Long-press to preview.</string>
     <string name="tip_memes">A guess based on shape, size and how often an image arrived. Have a look before snapping. Long-press to preview.</string>
+    <string name="tip_memes_sure">GIFs and images with strong meme signs (text bars, borders, flat graphics). Long-press to preview.</string>
+    <string name="tip_memes_maybe">Less certain matches (may include square or forwarded photos). Check before snapping. Long-press to preview.</string>
     <string name="tip_default">Tap to select · long-press to preview</string>
     <string name="group_original">Group %1$d · original</string>
     <string name="group_copy">Group %1$d · copy</string>
@@ -150,6 +181,32 @@
     <string name="stop">Stop</string>
     <string name="close">Close</string>
     <string name="cant_play">This file can\'t be played</string>
+    <string name="open_gallery">Open in gallery</string>
+    <string name="open_file">Open</string>
+    <string name="cant_open">No app can open this file</string>
+    <string name="file_missing">This file is no longer there</string>
+    <string name="video_stills">Frames</string>
+    <string name="video_stills_loading">Loading frames…</string>
+    <string name="details_title">File details</string>
+    <string name="details_size">Size</string>
+    <string name="details_size_bytes">%1$s (%2$s bytes)</string>
+    <string name="details_type">Type</string>
+    <string name="details_dimensions">Dimensions</string>
+    <string name="details_duration">Duration</string>
+    <string name="details_camera">Camera</string>
+    <string name="details_exif_original">Taken (EXIF)</string>
+    <string name="details_exif_digitized">Digitized (EXIF)</string>
+    <string name="details_exif_modified">Modified (EXIF)</string>
+    <string name="details_exif_none">No EXIF dates in this file</string>
+    <string name="details_media_date">Recorded</string>
+    <string name="details_media_title">Title</string>
+    <string name="details_media_artist">Artist</string>
+    <string name="details_media_album">Album</string>
+    <string name="details_file_created">File created</string>
+    <string name="details_file_modified">File modified</string>
+    <string name="details_folder">Folder</string>
+    <string name="dup_status_original">Group %1$d (original)</string>
+    <string name="dup_status_copy">Group %1$d (copy)</string>
 
     <string name="wa_note_title">WhatsApp chats and groups</string>
     <string name="wa_note">WhatsApp doesn\'t record in your folders which chat a file came from. That link lives in its private, encrypted database, so no other app can filter by group. To clean by chat, use WhatsApp › Settings › Storage and data › Manage storage. Then come back here for duplicates and memes.</string>
@@ -164,4 +221,13 @@
         <item quantity="other">%1$s files changed since the scan, so they stayed. Scan again to see them as they are now.</item>
     </plurals>
     <string name="no_copies">No copies left to snap</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_desc">Choose the language for The Chas!</string>
+    <string name="lang_system">System default</string>
+    <string name="lang_en">English</string>
+    <string name="lang_es">Español</string>
+    <string name="settings_about">About</string>
+    <string name="settings_version">Version %1$s</string>
 </resources>
