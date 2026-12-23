@@ -1,0 +1,6 @@
+- Similar photos catches copies with different headers or compression.
+- Smarter meme detection splits matches into Almost sure and Uncertain, excluding stickers.
+- Background scans keep running with progress and completion notifications.
+- Video frame strip, Open in gallery, and EXIF/file dates in preview.
+- Browse dust batches and restore files individually, with one undo bar.
+- Spanish language, Settings language picker, and scan migrations across updates.
